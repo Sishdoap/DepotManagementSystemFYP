@@ -9,8 +9,8 @@ if str(root_dir) not in sys.path:
 
 import numpy as np
 
-from src.live_ocr import (EventReads, SpooledCrop, TextBox, TextReader, fuse_event, read_crop,
-                          read_event, select_frames)
+from src.live_ocr import (EventReads, OcrService, ReadCache, SpooledCrop, TextBox, TextReader,
+                          fuse_event, read_crop, read_event, select_frames)
 
 CODE = "EMCU6461774"          # valid check digit
 
@@ -96,3 +96,48 @@ def test_fuse_event_empty():
 def test_unreadable_crop_is_skipped():
     out = read_event(FakeReader(), [crop()], ROLES, load=lambda p: None)
     assert out.frames_read == 0 and out.code_reads == {}
+
+
+def test_ocr_service_reads_ahead_and_final_result_is_unchanged():
+    from src.live_pipeline import OcrJob
+    early = [crop("557", i, i) for i in range(4)] + [crop("561", 0, 0)]
+    late = early + [crop("557", i, i) for i in range(4, 8)]
+    svc = OcrService(FakeReader(), ROLES, max_frames_per_camera=5, load=img)
+    svc.add_prefetch("u1", early)
+    while not svc.idle:                                  # the truck is still assembling
+        assert svc.step() is None
+    assert svc.prefetched == 5 and len(svc.cache) == 5
+    svc.reader.calls = 0
+    svc.add_final(OcrJob("u1", late))
+    job, reads, err = svc.step()
+    # budget 5 of 8 on 557 (evenly spaced: 0, 2, 4, 5, 7): 0 and 2 come from the cache
+    assert err is None and job.pass_uid == "u1" and reads.from_cache == 3   # 557 x2 + 561
+    assert svc.reader.calls == 3 * 4                                        # three new side crops
+    fresh = read_event(FakeReader(), late, ROLES, max_frames_per_camera=5, load=img)
+    assert reads.code_reads == fresh.code_reads and reads.plate_reads == fresh.plate_reads
+    assert reads.frames_read == fresh.frames_read
+    assert len(svc.cache) == 0                                              # dropped with the job
+
+
+def test_ocr_service_final_jobs_first_and_newer_prefetch_replaces_older():
+    from src.live_pipeline import OcrJob
+    svc = OcrService(FakeReader(), ROLES, load=img)
+    svc.add_prefetch("a", [crop("557", 0, 0), crop("557", 1, 1)])
+    svc.add_prefetch("b", [crop("558", 0, 0)])
+    svc.add_final(OcrJob("c", [crop("561", 0, 0)]))
+    assert svc.step()[0].pass_uid == "c"                 # final before any prefetch
+    svc.add_prefetch("a", [crop("557", 0, 0)])           # re-assembled: smaller plan, now last
+    assert list(svc.todo) == ["b", "a"] and len(svc.todo["a"]) == 1
+    svc.add_final(OcrJob("b", [crop("558", 0, 0)]))
+    assert "b" not in svc.todo                           # its final job reads it
+    svc.step()                                           # final b
+    assert not svc.idle and svc.step() is None and svc.idle
+
+
+def test_read_cache_keeps_the_newest():
+    c = ReadCache(max_items=2)
+    for p in "abc":
+        c.put(p, ([], []))
+    assert "a" not in c and "b" in c and "c" in c
+    c.drop(["b", "zzz"])
+    assert len(c) == 1

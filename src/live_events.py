@@ -18,6 +18,10 @@ algorithm: replaying a recording through it gives exactly the batch events
   camera's clock is past both (plus the track timeout and the clock
   tolerance). On the footage that is ~45-60 s after the truck leaves the
   last camera. Final events are reported once and never change.
+- A provisional event is **in view** (`LiveUpdate.in_view`) while a track
+  that may belong to it is still in progress; otherwise the truck has left
+  every camera and the event only waits out the rule above (the dashboard
+  shows it as a truck that has left, not one in view).
 - "Now" is the *slowest* camera's wall-clock time, so a camera that lags
   (network) cannot have its passes cut off. A camera whose stream has
   stopped (`set_stalled`) is left out, or one dead stream would hold every
@@ -55,6 +59,10 @@ class LiveUpdate:
     # (camera, track id) -> the track's detections kept by the lane/size rules,
     # for the events above (what OCR and the type classifier read)
     detections: dict = field(default_factory=dict)
+    # ids of provisional events with a camera track still in progress that may
+    # belong to them (the truck is in view); the others have left every camera
+    # and only wait until nothing more can join
+    in_view: set = field(default_factory=set)
 
 
 class LiveEventAssembler:
@@ -149,6 +157,8 @@ class LiveEventAssembler:
                 result.finalized.append(e)
             else:
                 result.provisional.append(e)
+                if pending:
+                    result.in_view.add(eid)
         for e in result.finalized + result.provisional:
             for p in e.passes:
                 result.detections[(p.camera, p.track_id)] = ex.detections.get((p.camera, p.track_id), [])

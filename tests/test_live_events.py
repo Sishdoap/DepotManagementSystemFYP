@@ -89,6 +89,21 @@ def test_track_in_progress_holds_the_event():
     assert not live.update().finalized
 
 
+def test_in_view_while_a_track_is_in_progress_then_left():
+    live = LiveEventAssembler(CONFIGS, RECS)
+    for d in track("561", 1, 0, 10):
+        live.add_frame("561", d.t, [d])
+    for d in track("558", 7, 5, 40):                  # still under 558 after 561 has ended
+        live.add_frame("558", d.t, [d])
+    live.add_frame("561", 40.0, [])
+    up = live.update()
+    assert len(up.provisional) == 1 and up.in_view == {event_id(up.provisional[0])}
+    live.add_frame("558", 50.0, [])                   # 558 has lost it too
+    live.add_frame("561", 50.0, [])
+    up = live.update()
+    assert len(up.provisional) == 1 and not up.finalized and up.in_view == set()
+
+
 def test_slowest_camera_sets_now():
     live = LiveEventAssembler(CONFIGS, RECS)
     live.add_frame("561", 100.0, [])

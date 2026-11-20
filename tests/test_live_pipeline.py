@@ -70,21 +70,55 @@ def test_provisional_then_final(engine):
     add_types(rec, e)
     rec.add_crop(SpooledCrop("557", 1, 5, 1.25, (0, 0, 800, 300), (0, 0), "/x.jpg"))
     rec.add_crop(SpooledCrop("557", 1, 99, 9.0, (0, 0, 800, 300), (0, 0), "/y.jpg"))   # not kept
-    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e)))
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
     rows = list_passes(engine)
     assert len(rows) == 1 and rows[0]["status"] == "provisional"
     assert rows[0]["vehicle_type"] == "container_carrier" and rows[0]["codes"] == ()
-    assert jobs == []
+    # crops so far go out for reading ahead, not as the final job
+    assert [type(j).__name__ for j in jobs] == ["PrefetchJob"]
+    assert [c.frame for c in jobs[0].crops] == [5]
 
     rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
-    assert len(jobs) == 1 and jobs[0].pass_uid == event_id(e)
-    assert [c.frame for c in jobs[0].crops] == [5]           # only crops of kept detections
+    assert len(jobs) == 2 and type(jobs[1]).__name__ == "OcrJob" and jobs[1].pass_uid == event_id(e)
+    assert [c.frame for c in jobs[1].crops] == [5]           # only crops of kept detections
     assert list_passes(engine)[0]["status"] == "reading"      # until OCR is back
 
     p = rec.on_reads(event_id(e), code_reads((A, "45G1", 6)))
     row = list_passes(engine)[0]
     assert row["status"] == "final" and row["codes"] == (A,) and row["size_type"] == "45G1"
     assert row["capacity_class"] == "heavy" and p.code == A
+
+
+def test_left_status_and_prefetch_only_when_crops_change(engine):
+    jobs = []
+    rec = recorder(engine, jobs)
+    e = event(1, 0)
+    crop = SpooledCrop("557", 1, 5, 1.25, (0, 0, 800, 300), (0, 0), "/x.jpg")
+    rec.add_crop(crop)
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
+    assert len(jobs) == 1                                       # same crops: not sent again
+    rec.add_crop(SpooledCrop("557", 1, 10, 2.5, (0, 0, 800, 300), (0, 0), "/z.jpg"))
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e)))   # no track in progress
+    assert list_passes(engine)[0]["status"] == "left"
+    assert len(jobs) == 2 and [c.frame for c in jobs[1].crops] == [5, 10]
+    off = PassRecorder(engine, (sent := []).append, clock=lambda: 1.0, prefetch=False)
+    off.add_crop(crop)
+    off.on_update(LiveUpdate(provisional=[event(1, 0)], detections=dets(e)))
+    assert sent == []
+
+
+def test_pictures_written_once_the_truck_has_left(engine):
+    shots = []
+    rec = PassRecorder(engine, [].append, clock=lambda: 1.0,
+                       thumbnail=lambda uid, c: shots.append(c.frame))
+    e = event(1, 0)
+    rec.add_crop(SpooledCrop("557", 1, 5, 1.25, (0, 0, 800, 300), (0, 0), "/x.jpg"))
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
+    assert shots == []                                          # still in view: no card yet
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e)))   # same crops, now left
+    rec.on_update(LiveUpdate(provisional=[e], detections=dets(e)))
+    assert shots == [5]                                         # once, not every update
 
 
 def test_vanished_provisional_event_is_deleted(engine):
@@ -194,6 +228,27 @@ def test_make_fused_from_561_and_kept_through_ocr(engine):
     rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
     p = rec.on_reads(event_id(e), code_reads((A, "22G1", 4)))
     assert p.make == "scania" and list_passes(engine)[0]["make"] == "scania"
+
+
+def test_make_from_front_frames_with_its_picture_and_note(engine):
+    from src.truck_make import FrameMake
+    shots = []
+    rec = PassRecorder(engine, [].append, clock=lambda: 1.0, make_model=_MakeRule(),
+                       thumbnail=lambda uid, c: shots.append((c.camera, c.frame)))
+    e = event(1, 0)
+    add_types(rec, e)
+    # frame 0: grille, far away; 5: cab closer; 10: container filling the frame (touches the edge)
+    rec.add_makes("561", {(1, 0): FrameMake("561", 0, {"scania": 0.55, "other_make": 0.45}),
+                          (1, 5): FrameMake("561", 5, {"scania": 0.9, "other_make": 0.1}),
+                          (1, 10): FrameMake("561", 10, {"scania": 0.0, "other_make": 1.0},
+                                             at_edge=True)})
+    for frame, w in ((0, 650), (5, 700), (10, 1400)):
+        rec.add_crop(SpooledCrop("561", 1, frame, frame / 4, (0, 0, w, 300), (0, 0), f"/{frame}.jpg"))
+    rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
+    p = rec.on_reads(event_id(e), code_reads((A, "22G1", 4)))
+    assert p.make == "scania"                       # all three frames would give other_make (0.52)
+    assert ("561", 5) in shots and ("561", 10) not in shots    # the cab, not the largest crop
+    assert any(n.startswith("make: 2 of 3 561 front frames") for n in p.notes)
 
 
 def test_no_make_without_model_or_for_light_vehicles(engine):

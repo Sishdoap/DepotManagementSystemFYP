@@ -33,7 +33,7 @@ import numpy as np
 
 from .footage import Detection, crop_box
 from .live_ocr import CODE_ROLES, PLATE_ROLES, SpooledCrop
-from .truck_make import MAKE_CAMERAS, FrameMake
+from .truck_make import MAKE_CAMERAS, FrameMake, touches_edge
 from .vehicle_type import FrameType
 
 # COCO classes a container truck is detected as (as scripts/track_trucks.py).
@@ -161,13 +161,17 @@ def frame_types(classifier, camera: str, dets: Sequence[Detection],
 
 
 def frame_makes(classifier, camera: str, dets: Sequence[Detection],
-                crops_rgb: Sequence[np.ndarray]) -> dict[tuple[int, int], FrameMake]:
+                crops_rgb: Sequence[np.ndarray], frame_size: Optional[tuple[int, int]] = None
+                ) -> dict[tuple[int, int], FrameMake]:
     """{(track id, frame): FrameMake} on the make cameras (561); {} elsewhere.
 
     Same crops as the vehicle type (box + 10%, RGB), which is the make
-    model's training crop.
+    model's training crop. `frame_size` (width, height) marks boxes that
+    touch the image edge (src.truck_make: not a front frame).
     """
     if not dets or camera not in MAKE_CAMERAS:
         return {}
     probs = classifier.predict_batch(list(crops_rgb))
-    return {(d.track_id, d.frame): FrameMake(camera, d.frame, p) for d, p in zip(dets, probs)}
+    return {(d.track_id, d.frame): FrameMake(
+                camera, d.frame, p, at_edge=frame_size is not None and touches_edge(d.box, *frame_size))
+            for d, p in zip(dets, probs)}

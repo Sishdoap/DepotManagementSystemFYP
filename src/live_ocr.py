@@ -129,16 +129,33 @@ class EventReads:
     from_cache: int = 0          # of frames_read, read while the truck was still in view
 
 
+PLATE_MODES = ("ocr", "detector", "both")
+
+
 def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
-              codes: bool, plates: bool, rotations: Iterable[int] = ROTATIONS
+              codes: bool, plates: bool, rotations: Iterable[int] = ROTATIONS,
+              plate_detector=None, plate_mode: str = "ocr"
               ) -> tuple[list[FrameRead], list[PlateRead]]:
-    """Code readings (one per rotation) and plate candidates of one crop."""
+    """Code readings (one per rotation) and plate candidates of one crop.
+
+    Plates (`plate_mode`): "ocr" = text lines of the whole crop that look like
+    a plate and sit low on the truck (the baseline); "detector" = the plate
+    detector's boxes read one by one (src.plate_detector); "both" = the union.
+    """
     from PIL import Image
     from .iso6346_recovery import read_container_code
 
+    if plate_mode not in PLATE_MODES:
+        raise ValueError(f"plate_mode must be one of {PLATE_MODES}")
+    if plate_mode != "ocr" and plate_detector is None:
+        raise ValueError(f"plate_mode {plate_mode!r} needs a plate detector")
     frame_reads, plate_reads = [], []
-    boxes0 = reader.read(crop_rgb)
-    if plates:
+    boxes0 = reader.read(crop_rgb) if codes or plate_mode != "detector" else []
+    if plates and plate_mode != "ocr":
+        from .plate_detector import read_detected_plates
+        plate_reads = read_detected_plates(reader, plate_detector, crop_rgb, truck_box=crop.box,
+                                           origin=crop.origin, camera=crop.camera, frame=crop.frame)
+    if plates and plate_mode != "detector":
         x1, y1, x2, y2 = crop.box
         bw, bh = max(x2 - x1, 1e-6), max(y2 - y1, 1e-6)
         ox, oy = crop.origin
@@ -148,7 +165,9 @@ def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
             ys = [p[1] + oy for p in b.poly]
             frags.append(Fragment(b.text, b.conf, (min(xs) - x1) / bw, (min(ys) - y1) / bh,
                                   (max(xs) - x1) / bw, (max(ys) - y1) / bh))
-        plate_reads = plates_in_frame(frags, camera=crop.camera, frame=crop.frame)
+        have = {r.plate for r in plate_reads}
+        plate_reads += [r for r in plates_in_frame(frags, camera=crop.camera, frame=crop.frame)
+                        if r.plate not in have]
     if codes:
         pil = None
         for rot in rotations:
@@ -178,18 +197,21 @@ def plan_reads(crops: Iterable[SpooledCrop], roles: dict[str, str], *, min_box_p
     return [c for _, cs in sorted(by_cam.items()) for c in select_frames(cs, max_frames_per_camera)]
 
 
-def read_one(reader: TextReader, crop: SpooledCrop, roles: dict[str, str], load=None):
+def read_one(reader: TextReader, crop: SpooledCrop, roles: dict[str, str], load=None,
+             plate_detector=None, plate_mode: str = "ocr"):
     """(code reads, plate reads) of one planned crop; None if its file is gone."""
     img = (load or _load_rgb)(crop.path)
     if img is None:
         return None
     role = roles[crop.camera]
-    return read_crop(reader, img, crop, codes=role in CODE_ROLES, plates=role in PLATE_ROLES)
+    return read_crop(reader, img, crop, codes=role in CODE_ROLES, plates=role in PLATE_ROLES,
+                     plate_detector=plate_detector, plate_mode=plate_mode)
 
 
 def read_event(reader: TextReader, crops: Iterable[SpooledCrop], roles: dict[str, str], *,
                min_box_px: float = 600.0, max_frames_per_camera: Optional[int] = 60,
-               load=None, cache: Optional["ReadCache"] = None) -> EventReads:
+               load=None, cache: Optional["ReadCache"] = None,
+               plate_detector=None, plate_mode: str = "ocr") -> EventReads:
     """Read every selected crop of one event.
 
     `roles` maps camera -> role (config/cameras.yaml); `load(path)` returns
@@ -203,7 +225,7 @@ def read_event(reader: TextReader, crops: Iterable[SpooledCrop], roles: dict[str
                         max_frames_per_camera=max_frames_per_camera):
         got = cache.get(c.path) if cache is not None else None
         if got is None:
-            got = read_one(reader, c, roles, load)
+            got = read_one(reader, c, roles, load, plate_detector, plate_mode)
             if got is None:
                 continue
         else:
@@ -264,7 +286,10 @@ class OcrService:
 
     def __init__(self, reader: TextReader, roles: dict[str, str], *,
                  max_frames_per_camera: Optional[int] = 60, min_box_px: float = 600.0,
-                 load=None, cache: Optional[ReadCache] = None):
+                 load=None, cache: Optional[ReadCache] = None, plate_detector=None,
+                 plate_mode: str = "ocr"):
+        self.plate_detector = plate_detector
+        self.plate_mode = plate_mode
         self.reader = reader
         self.roles = roles
         self.max_frames_per_camera = max_frames_per_camera
@@ -300,7 +325,9 @@ class OcrService:
                 reads, err = read_event(self.reader, job.crops, self.roles,
                                         min_box_px=self.min_box_px,
                                         max_frames_per_camera=self.max_frames_per_camera,
-                                        load=self.load, cache=self.cache), None
+                                        load=self.load, cache=self.cache,
+                                        plate_detector=self.plate_detector,
+                                        plate_mode=self.plate_mode), None
             except Exception as e:                    # one bad event must not stop the pipeline
                 reads, err = EventReads(), f"{type(e).__name__}: {e}"
             self.cache.drop(c.path for c in job.crops)
@@ -312,7 +339,8 @@ class OcrService:
                 del self.todo[uid]
             if crop.path not in self.cache:
                 try:
-                    got = read_one(self.reader, crop, self.roles, self.load)
+                    got = read_one(self.reader, crop, self.roles, self.load,
+                                   self.plate_detector, self.plate_mode)
                 except Exception:                     # a bad crop is read again (or not) when final
                     got = None
                 if got is not None:

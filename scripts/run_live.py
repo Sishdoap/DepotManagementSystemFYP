@@ -88,9 +88,11 @@ from src.footage import find_recordings, load_camera_configs  # noqa: E402
 DONE = object()
 
 
-def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu):
+def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu,
+               plate_mode="ocr", plate_weights=None, plate_card=None):
     """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
-    event (OcrJob, always first), send the reads back (src.live_ocr.OcrService)."""
+    event (OcrJob, always first), send the reads back (src.live_ocr.OcrService).
+    With plate_mode detector/both the plate detector runs here too."""
     import os
     # Ctrl-C / SIGTERM reach the whole process group; the main process ends
     # this one by sending None after the last job.
@@ -100,7 +102,12 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
     from src.live_ocr import OcrService, PaddleTextReader
     from src.live_pipeline import PrefetchJob
     reader = PaddleTextReader(use_gpu=use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
-    svc = OcrService(reader, roles, max_frames_per_camera=frames_per_camera)
+    detector = None
+    if plate_mode != "ocr":
+        from src.plate_detector import UltralyticsPlateDetector
+        detector = UltralyticsPlateDetector(plate_weights, plate_card)
+    svc = OcrService(reader, roles, max_frames_per_camera=frames_per_camera,
+                     plate_detector=detector, plate_mode=plate_mode)
     results.put(("ready", None, None))
     while True:
         try:                                          # wait only when there is nothing to do
@@ -186,6 +193,11 @@ def main():
                         help="Truck make model (camera 561); skipped with a notice if missing.")
     parser.add_argument("--make-card", default="models/truck_make_card.json")
     parser.add_argument("--no-make", action="store_true", help="Do not predict truck make.")
+    parser.add_argument("--plate-mode", choices=("ocr", "detector", "both"), default="ocr",
+                        help="Plates from OCR text of the whole crop (baseline), from the trained "
+                             "plate detector, or both (src.live_ocr.read_crop).")
+    parser.add_argument("--plate-weights", default="models/plate_detector.pt")
+    parser.add_argument("--plate-card", default="models/plate_detector_card.json")
     parser.add_argument("--no-prefetch", action="store_true",
                         help="Start OCR only once a truck's event is final (as before 2026-11-20).")
     parser.add_argument("--max-minutes", type=float, default=None,
@@ -248,10 +260,13 @@ def main():
     jobs, results = ctx.Queue(), ctx.Queue()
     ocr = ctx.Process(target=ocr_worker, daemon=True, args=(
         jobs, results, roles, args.frames_per_camera or None, args.det_max_side or None,
-        args.gpu_mem_mb or None, not args.cpu_ocr))
+        args.gpu_mem_mb or None, not args.cpu_ocr, args.plate_mode, args.plate_weights,
+        args.plate_card))
     ocr.start()
     kind, _, _ = results.get()                        # wait for PaddleOCR before taking the GPU
     assert kind == "ready"
+    print(f"Plates: {args.plate_mode}" + (f" ({args.plate_weights})" if args.plate_mode != "ocr" else ""),
+          flush=True)
 
     tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf))
     classifier = UltralyticsVehicleTypeClassifier()

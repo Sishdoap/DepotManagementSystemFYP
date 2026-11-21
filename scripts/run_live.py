@@ -150,7 +150,8 @@ def decode(follower, q, stop):
         q.put(DONE)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The command line (also read by scripts/freeze_pipeline.py for the frozen defaults)."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=str(Path.home() / "depot_recordings"),
@@ -205,7 +206,11 @@ def main():
                         help="Start OCR only once a truck's event is final (as before 2026-11-20).")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
 
     import cv2
     from src.dashboard_io import write_camera_preview, write_pass_thumbnail, write_status

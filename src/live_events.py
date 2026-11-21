@@ -19,7 +19,9 @@ algorithm: replaying a recording through it gives exactly the batch events
   tolerance). On the footage that is ~45-60 s after the truck leaves the
   last camera. Final events are reported once and never change.
 - A provisional event is **in view** (`LiveUpdate.in_view`) while a track
-  that may belong to it is still in progress; otherwise the truck has left
+  that may belong to it is still in progress (one that began while the
+  truck was in view and has been in its camera's entry lane — a parked
+  car re-tracked as the truck hides it is not); otherwise the truck has left
   every camera and the event only waits out the rule above (the dashboard
   shows it as a truck that has left, not one in view).
 - "Now" is the *slowest* camera's wall-clock time, so a camera that lags
@@ -29,7 +31,8 @@ algorithm: replaying a recording through it gives exactly the batch events
   meanwhile.
 - Memory stays bounded: tracks of final events older than `keep_s` are
   dropped. The re-run then no longer sees them; that cannot change any
-  later event, because nothing can join an event that old.
+  later event, because nothing can join an event that old. Tracks of
+  events still provisional are kept however long they are held.
 
 Event ids are stable across updates: `<entry time>_<camera>_<track>` of the
 event's opening pass.
@@ -123,12 +126,22 @@ class LiveEventAssembler:
         return out
 
     def active_track_starts(self) -> list[datetime]:
-        """Wall-clock start of every track still in progress."""
+        """Wall-clock start of every track still in progress that has been in its entry lane.
+
+        Only such a track can still become a pass (the lane rule needs half
+        its boxes in the lane). A vehicle parked beside the lane is tracked
+        for as long as it stands there, and it is re-tracked under a new id
+        whenever a truck drives past and hides it, so that new track begins
+        while the truck is in view; counting it would hold the truck's event
+        open for as long as the car stays parked (found when COCO car was
+        added, 2026-11-21: two 12 Aug trucks were held for over 15 minutes).
+        """
         out = []
         for cam, by_id in self.tracks.items():
             latest = self.latest_t.get(cam, float("-inf"))
+            cfg = self.configs[cam]
             out += [self.wall(cam, dets[0].t) for dets in by_id.values()
-                    if latest - dets[-1].t < self.track_timeout_s]
+                    if latest - dets[-1].t < self.track_timeout_s and any(cfg.in_lane(d) for d in dets)]
         return out
 
     def update(self, final_all: bool = False) -> LiveUpdate:
@@ -163,7 +176,8 @@ class LiveEventAssembler:
             for p in e.passes:
                 result.detections[(p.camera, p.track_id)] = ex.detections.get((p.camera, p.track_id), [])
         if now is not None and not final_all:
-            self._forget_before(now - timedelta(seconds=self.keep_s))
+            held = {(p.camera, p.track_id) for e in result.provisional for p in e.passes}
+            self._forget_before(now - timedelta(seconds=self.keep_s), keep=held)
         return result
 
     def replay(self, tracks: Mapping[str, list[Detection]], *, frame_step_s: float = 0.25,
@@ -199,9 +213,14 @@ class LiveEventAssembler:
     def tracks_snapshot(self) -> dict[str, list[Detection]]:
         return {cam: [d for dets in by_id.values() for d in dets] for cam, by_id in self.tracks.items()}
 
-    def _forget_before(self, cutoff: datetime):
-        """Drop tracks that ended before `cutoff` and belong to final events (or none)."""
-        live_keys = set()
+    def _forget_before(self, cutoff: datetime, keep: frozenset = frozenset()):
+        """Drop tracks that ended before `cutoff` and belong to final events (or none).
+
+        Tracks in `keep` (passes of events still provisional) are never
+        dropped: an event held open longer than `keep_s` would otherwise lose
+        its passes and vanish without ever being final.
+        """
+        live_keys = set(keep)
         for e in self.final_events:
             if e.end >= cutoff:
                 live_keys |= {(p.camera, p.track_id) for p in e.passes}

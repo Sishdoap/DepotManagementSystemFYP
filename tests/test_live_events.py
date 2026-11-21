@@ -89,6 +89,41 @@ def test_track_in_progress_holds_the_event():
     assert not live.update().finalized
 
 
+def test_parked_car_outside_the_lane_does_not_hold_the_event():
+    lane = ((0, 0), (3000, 0), (3000, 1440), (0, 1440))
+    configs = {c: CameraConfig(camera=c, role=r, lane=lane, min_box_px=0)
+               for c, r in (("561", "cab"), ("558", "codes"))}
+    live = LiveEventAssembler(configs, RECS)
+    for cam, dets in {"561": track("561", 1, 0, 10), "558": track("558", 7, 5, 20)}.items():
+        for d in dets:
+            live.add_frame(cam, d.t, [d])
+    # a car parked beside the lane, re-tracked under a new id once the truck no longer hides it
+    parked = [Detection(t=12 + i * 0.25, frame=0, label="car", conf=0.5, box=(3800, 100, 4000, 250), track_id=9)
+              for i in range(int(288 / 0.25))]
+    for d in parked:
+        live.add_frame("561", d.t, [d])
+    live.add_frame("558", 300.0, [])
+    up = live.update()
+    assert len(up.finalized) == 1 and up.in_view == set()
+
+
+def test_held_event_keeps_its_tracks_past_keep_s():
+    live = LiveEventAssembler(CONFIGS, RECS, keep_s=60)
+    for d in track("561", 1, 0, 10):
+        live.add_frame("561", d.t, [d])
+    standing = track("558", 7, 5, 300)               # truck stands under 558 for minutes
+    for i, d in enumerate(standing):
+        live.add_frame("558", d.t, [d])
+        live.add_frame("561", d.t, [])
+        if d.t > 20 and i % 20 == 0:                 # 561's track has ended by then
+            up = live.update()
+            assert not up.finalized and len(up.provisional) == 1
+    for cam in CONFIGS:
+        live.add_frame(cam, 400.0, [])
+    up = live.update()
+    assert pass_sets(up.finalized) == [(("558", 7), ("561", 1))]
+
+
 def test_in_view_while_a_track_is_in_progress_then_left():
     live = LiveEventAssembler(CONFIGS, RECS)
     for d in track("561", 1, 0, 10):

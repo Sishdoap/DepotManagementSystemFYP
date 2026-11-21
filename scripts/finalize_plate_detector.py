@@ -101,7 +101,9 @@ def main():
     from ultralytics import YOLO
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--variant", choices=list(ORDER), default=None, help="Skip the variant rule.")
+    ap.add_argument("--variant", default=None,
+                    help="Skip the variant rule (a run name in results/plates/runs, e.g. y26_mixed_r2).")
+    ap.add_argument("--scores", default="results/plates/val_scores.csv")
     ap.add_argument("--weights-out", default="models/plate_detector.pt")
     ap.add_argument("--card-out", default="models/plate_detector_card.json")
     ap.add_argument("--note", default="", help="Why this variant (written into the card).")
@@ -109,9 +111,10 @@ def main():
 
     res = Path("results/plates")
     ds = Path("datasets/plates")
-    scores = list(csv.DictReader(open(res / "val_scores.csv")))
+    scores = list(csv.DictReader(open(args.scores)))
     depot = [r for r in scores if r["split"] == "val_depot"]
-    best = sorted(depot, key=lambda r: (-float(r["map50"]), -float(r["recall"]), ORDER[r["variant"]]))[0]
+    best = sorted(depot, key=lambda r: (-float(r["map50"]), -float(r["recall"]),
+                                        ORDER.get(r["variant"].rsplit("_r", 1)[0], 9)))[0]
     if args.variant:
         best = next(r for r in depot if r["variant"] == args.variant)
     variant = best["variant"]
@@ -147,7 +150,8 @@ def main():
         "threshold_table_val_depot": table,
         "weights_sha256": sha256_of(dst),
         "data": {
-            "train": "depot camera 561 12-14 Nov (user-labelled)"
+            "train": ("depot cameras 561 (front) + 558 (rear) 12-14 Nov (user-labelled)"
+                      if variant.endswith("_r2") else "depot camera 561 12-14 Nov (user-labelled)")
                      + (" + Roboflow License Plate (Malaysia) v2 train" if "mixed" in variant else ""),
             "val": "depot 15 Nov + Roboflow valid",
             "test_depot": "16-17 Nov (FR4 test days; not used for training or choice)",

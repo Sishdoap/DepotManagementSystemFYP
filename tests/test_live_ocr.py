@@ -134,6 +134,16 @@ def test_ocr_service_final_jobs_first_and_newer_prefetch_replaces_older():
     assert not svc.idle and svc.step() is None and svc.idle
 
 
+def test_plate_cameras_limit_plates_not_codes():
+    crops = [crop("557", i, i) for i in range(3)] + [crop("561", i, i) for i in range(3)]
+    out = read_event(FakeReader(), crops, ROLES, load=img, plate_cameras={"561"})
+    assert {r.camera for r in out.plate_reads} == {"561"}             # 557 plates not read
+    assert {cam for cam, _ in out.code_reads} == {"557"}               # 557 codes still read
+    only_557 = read_event(FakeReader(), crops, ROLES, load=img, plate_cameras={"557"})
+    assert {r.camera for r in only_557.plate_reads} == {"557"}
+    assert only_557.frames_read == 3                                    # 561 crops not read at all
+
+
 def test_read_cache_keeps_the_newest():
     c = ReadCache(max_items=2)
     for p in "abc":

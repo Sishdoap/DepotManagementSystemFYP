@@ -187,45 +187,53 @@ def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
 
 
 def plan_reads(crops: Iterable[SpooledCrop], roles: dict[str, str], *, min_box_px: float = 600.0,
-               max_frames_per_camera: Optional[int] = 60) -> list[SpooledCrop]:
+               max_frames_per_camera: Optional[int] = 60, plate_cameras=None) -> list[SpooledCrop]:
     """The crops `read_event` reads, in reading order (camera, then time)."""
     by_cam: dict[str, list[SpooledCrop]] = {}
     for c in crops:
         role = roles.get(c.camera, "ignore")
-        if c.longest_side >= min_box_px and (role in CODE_ROLES or role in PLATE_ROLES):
+        if c.longest_side >= min_box_px and (role in CODE_ROLES
+                                             or reads_plates(c.camera, roles, plate_cameras)):
             by_cam.setdefault(c.camera, []).append(c)
     return [c for _, cs in sorted(by_cam.items()) for c in select_frames(cs, max_frames_per_camera)]
 
 
+def reads_plates(camera: str, roles: dict[str, str], plate_cameras=None) -> bool:
+    """Whether plates are read on `camera`: a plate role, and in `plate_cameras` when given."""
+    return roles.get(camera) in PLATE_ROLES and (plate_cameras is None or camera in plate_cameras)
+
+
 def read_one(reader: TextReader, crop: SpooledCrop, roles: dict[str, str], load=None,
-             plate_detector=None, plate_mode: str = "ocr"):
+             plate_detector=None, plate_mode: str = "ocr", plate_cameras=None):
     """(code reads, plate reads) of one planned crop; None if its file is gone."""
     img = (load or _load_rgb)(crop.path)
     if img is None:
         return None
     role = roles[crop.camera]
-    return read_crop(reader, img, crop, codes=role in CODE_ROLES, plates=role in PLATE_ROLES,
+    return read_crop(reader, img, crop, codes=role in CODE_ROLES,
+                     plates=reads_plates(crop.camera, roles, plate_cameras),
                      plate_detector=plate_detector, plate_mode=plate_mode)
 
 
 def read_event(reader: TextReader, crops: Iterable[SpooledCrop], roles: dict[str, str], *,
                min_box_px: float = 600.0, max_frames_per_camera: Optional[int] = 60,
                load=None, cache: Optional["ReadCache"] = None,
-               plate_detector=None, plate_mode: str = "ocr") -> EventReads:
+               plate_detector=None, plate_mode: str = "ocr", plate_cameras=None) -> EventReads:
     """Read every selected crop of one event.
 
     `roles` maps camera -> role (config/cameras.yaml); `load(path)` returns
     the RGB crop (default: read the JPEG with OpenCV). Crops already in
     `cache` (read while the truck was still in view) are not read again:
     a crop's reading depends only on the crop and its camera's role, so the
-    result is the same as reading them now.
+    result is the same as reading them now. `plate_cameras` (None = every
+    plate camera) limits plate reading to those cameras; codes are unchanged.
     """
     out = EventReads()
     for c in plan_reads(crops, roles, min_box_px=min_box_px,
-                        max_frames_per_camera=max_frames_per_camera):
+                        max_frames_per_camera=max_frames_per_camera, plate_cameras=plate_cameras):
         got = cache.get(c.path) if cache is not None else None
         if got is None:
-            got = read_one(reader, c, roles, load, plate_detector, plate_mode)
+            got = read_one(reader, c, roles, load, plate_detector, plate_mode, plate_cameras)
             if got is None:
                 continue
         else:
@@ -287,7 +295,8 @@ class OcrService:
     def __init__(self, reader: TextReader, roles: dict[str, str], *,
                  max_frames_per_camera: Optional[int] = 60, min_box_px: float = 600.0,
                  load=None, cache: Optional[ReadCache] = None, plate_detector=None,
-                 plate_mode: str = "ocr"):
+                 plate_mode: str = "ocr", plate_cameras=None):
+        self.plate_cameras = frozenset(plate_cameras) if plate_cameras else None
         self.plate_detector = plate_detector
         self.plate_mode = plate_mode
         self.reader = reader
@@ -302,7 +311,8 @@ class OcrService:
 
     def add_prefetch(self, pass_uid: str, crops: Sequence[SpooledCrop]) -> None:
         plan = plan_reads(crops, self.roles, min_box_px=self.min_box_px,
-                          max_frames_per_camera=self.max_frames_per_camera)
+                          max_frames_per_camera=self.max_frames_per_camera,
+                          plate_cameras=self.plate_cameras)
         todo = [c for c in plan if c.path not in self.cache]
         self.todo.pop(pass_uid, None)
         if todo:
@@ -327,7 +337,8 @@ class OcrService:
                                         max_frames_per_camera=self.max_frames_per_camera,
                                         load=self.load, cache=self.cache,
                                         plate_detector=self.plate_detector,
-                                        plate_mode=self.plate_mode), None
+                                        plate_mode=self.plate_mode,
+                                        plate_cameras=self.plate_cameras), None
             except Exception as e:                    # one bad event must not stop the pipeline
                 reads, err = EventReads(), f"{type(e).__name__}: {e}"
             self.cache.drop(c.path for c in job.crops)
@@ -340,7 +351,7 @@ class OcrService:
             if crop.path not in self.cache:
                 try:
                     got = read_one(self.reader, crop, self.roles, self.load,
-                                   self.plate_detector, self.plate_mode)
+                                   self.plate_detector, self.plate_mode, self.plate_cameras)
                 except Exception:                     # a bad crop is read again (or not) when final
                     got = None
                 if got is not None:

@@ -18,9 +18,17 @@ cached in RAM (fewer disk reads). Starting weights: models/yolo26n.pt
 Output (gitignored): results/plates/runs/<variant>/ (Ultralytics run),
 results/plates/val_scores.csv.
 
+Round 2 (2026-11-21): the dataset gained the user's camera-558 rear plates
+(scripts/build_plate_dataset.py); only the mixed variants are retrained
+(`--tag r2`), scored on val_depot and per camera (val_depot_561 /
+val_depot_558). The choice between them is again per-truck plate reading
+on the 12 Aug hour (user decision, round 1).
+
 Usage:
     python scripts/train_plate_detector.py                 # all variants
     python scripts/train_plate_detector.py --only y26_mixed
+    python scripts/train_plate_detector.py --only y26_mixed v8_mixed --tag r2 \\
+        --eval-splits val_depot val_depot_561 val_depot_558 val_public
 """
 
 import argparse
@@ -58,6 +66,11 @@ def main():
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--tag", default="", help="Suffix for run names and the scores file (e.g. r2).")
+    ap.add_argument("--cache", default="ram", choices=("ram", "disk", "none"),
+                    help="Image cache; 'none' when WSL memory is tight (round 2 crashed WSL once).")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--eval-splits", nargs="+", default=["val_depot", "val_public"])
     args = ap.parse_args()
 
     from ultralytics import YOLO
@@ -65,19 +78,21 @@ def main():
     ds = Path(args.data)
     out = Path(args.out).resolve()
     rows = []
-    for name, (weights, data) in VARIANTS.items():
-        if args.only and name not in args.only:
+    for base, (weights, data) in VARIANTS.items():
+        if args.only and base not in args.only:
             continue
+        name = f"{base}_{args.tag}" if args.tag else base
         yaml = ds / "data.yaml" if data == "mixed" else depot_only_yaml(ds)
         run = out / "runs" / name
         if run.exists():
             shutil.rmtree(run)
         model = YOLO(weights)
         model.train(data=str(yaml), imgsz=args.imgsz, epochs=args.epochs, patience=30, batch=16,
-                    seed=0, deterministic=True, fliplr=0.0, cache="ram", workers=4,
+                    seed=0, deterministic=True, fliplr=0.0,
+                    cache=False if args.cache == "none" else args.cache, workers=args.workers,
                     project=str(out / "runs"), name=name, exist_ok=True, plots=True, verbose=False)
         best = YOLO(str(run / "weights" / "best.pt"))
-        for split in ("val_depot", "val_public"):
+        for split in args.eval_splits:
             m = best.val(data=str(ds / f"eval_{split}.yaml"), imgsz=args.imgsz, split="val",
                          batch=16, verbose=False, plots=False, project=str(out / "val"),
                          name=f"{name}_{split}", exist_ok=True)
@@ -86,7 +101,7 @@ def main():
                          "map50_95": round(m.box.map, 4)})
             print(rows[-1], flush=True)
     if rows:
-        f = out / "val_scores.csv"
+        f = out / (f"val_scores_{args.tag}.csv" if args.tag else "val_scores.csv")
         new = not f.exists()
         with open(f, "a", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows[0]))

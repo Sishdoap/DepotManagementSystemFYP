@@ -389,7 +389,9 @@ def main():
                 pending_frames.pop(c, None)
             cameras = [c for c in cameras if c not in dead]
         if assembler is None and cameras and all(followers[c].reference for c in cameras):
-            assembler = LiveEventAssembler(configs, {c: followers[c].reference for c in cameras})
+            # only the cameras actually followed: a dropped camera has no reference recording
+            assembler = LiveEventAssembler({c: configs[c] for c in cameras},
+                                           {c: followers[c].reference for c in cameras})
         out = tracker.step(batch)
         for sf in batch:
             dets = out.get(sf.camera, [])

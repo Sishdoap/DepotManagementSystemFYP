@@ -1,0 +1,103 @@
+{
+  "freeze": "test-freeze-1",
+  "written": "2026-11-22T19:26:04",
+  "purpose": "pipeline used to pre-fill the 16-17 Nov labelling sheet and to score FR1/FR3-type/FR4 once",
+  "models": {
+    "vehicle_detector": {
+      "path": "models/yolov8n.pt",
+      "sha256": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36"
+    },
+    "vehicle_type": {
+      "path": "models/vehicle_type.pt",
+      "sha256": "2cac118710de5f9d121c05d44c199dab9071d15429b785a4d52cdeb75bc05494"
+    },
+    "truck_make": {
+      "path": "models/truck_make.pt",
+      "sha256": "59bbd624a1d076dd7e99600d00854694094119a65f9cf937640d3dbb746ca121"
+    },
+    "plate_detector": {
+      "path": "models/plate_detector.pt",
+      "sha256": "ee1eaa2ffda760424b205c9b9d2e4332b62fa98db3712aac15503747af3642d8"
+    }
+  },
+  "model_cards_sha256": {
+    "vehicle_type": "6ad5d2d97f9003633105f904a5efd67ed7616267559eb37b74ed9221ffb17b82",
+    "truck_make": "e62f8e64e5ab57cd0f4eb8edcdc6c411b27db92b4a87d4751f9620c0b1fc87ba",
+    "plate_detector": "9ce1f50446cb3b4d95b3aee68ccffb98dbbe4ec557a720beb367603125f398d4"
+  },
+  "config": {
+    "config/cameras.yaml": "e40449ffab24a434e45fb085001f997847ae3943123a94dd62e919287bc434b4"
+  },
+  "tracked_coco_classes": {
+    "2": "car",
+    "5": "bus",
+    "6": "train",
+    "7": "truck"
+  },
+  "run_live_defaults": {
+    "replay": null,
+    "rtsp": false,
+    "connect_wait_s": 60.0,
+    "config": "config/cameras.yaml",
+    "offsets_from": null,
+    "preview_every_s": 1.0,
+    "speed": 0.0,
+    "model": "models/yolov8n.pt",
+    "imgsz": 1280,
+    "conf": 0.1,
+    "sample_every": 5,
+    "frames_per_camera": 60,
+    "det_max_side": 1920,
+    "gpu_mem_mb": 6144,
+    "cpu_ocr": false,
+    "update_every_s": 5.0,
+    "status_every_s": 60.0,
+    "from_hour_start": false,
+    "make_weights": "models/truck_make.pt",
+    "make_card": "models/truck_make_card.json",
+    "no_make": false,
+    "plate_mode": "ocr",
+    "plate_cameras": null,
+    "plate_weights": "models/plate_detector.pt",
+    "plate_card": "models/plate_detector_card.json",
+    "no_prefetch": false,
+    "max_minutes": null
+  },
+  "assembler_defaults": {
+    "track_timeout_s": 5.0,
+    "max_lag_s": 45.0,
+    "merge_gap_s": 25.0,
+    "clock_tolerance_s": 2.0,
+    "keep_s": 900.0
+  },
+  "ocr_defaults": {
+    "min_box_px": 600.0,
+    "max_frames_per_camera": 60,
+    "load": null,
+    "cache": null,
+    "plate_detector": null,
+    "plate_mode": "ocr",
+    "plate_cameras": null
+  },
+  "plate_format": {
+    "min_letters": 2,
+    "min_digits_trailer": 3,
+    "min_digits_vehicle": 4,
+    "max_lookalike_fixes": 1
+  },
+  "make": {
+    "cameras": [
+      "561"
+    ],
+    "threshold": 0.5,
+    "scored_on": "other repo's 18-19 Nov test (decision 2026-11-20); predicted, not scored, here"
+  },
+  "fr4_plate_modes_scored": [
+    "ocr",
+    "detector",
+    "both"
+  ],
+  "fr4_note": "decided 2026-11-21 before any test hour was viewed: all three plate readers are scored on the same labels; ocr is the pipeline default",
+  "test_hours_rule": "16 Nov + 17 Nov hours in the seeded order of the brief (random.Random(20261115) shuffle of 16-18 Nov); 18 Nov and missing hours skipped and reported; label whole hours in that order until >= 100 trucks; light vehicles labelled too",
+  "after_freeze": "any later change is scored on the same labels and reported as before/after, never in place of this result"
+}

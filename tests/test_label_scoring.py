@@ -120,3 +120,12 @@ class TestPrefill:
                 row(container_code="", suggested="container_code")]
         assert not was_edited(rows[0], "container_code") and was_edited(rows[1], "container_code")
         assert prefill_share(rows, "container_code") == (1, 2)
+
+
+class TestCodesOutcome:
+    def test_preds_given_directly(self):
+        from src.label_scoring import codes_outcome
+        assert codes_outcome([A.lower()], row(container_code=A)) == "correct"
+        assert codes_outcome([None], row(container_code=A)) == "missed"
+        assert codes_outcome([A], row()) == "unconfirmed"
+        assert codes_outcome([], row(code_legible="no")) == "not_legible"

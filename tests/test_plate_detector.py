@@ -110,3 +110,51 @@ def test_region_lines_clip_and_drop_outside_boxes():
     assert len(lines) == 1
     _, cx, cy, w, h = map(float, lines[0].split())
     assert (cx, cy, w, h) == pytest.approx((0.05, 0.95, 0.1, 0.1))
+
+
+def test_read_crop_all_modes_matches_each_mode_and_both_is_the_union():
+    from src.live_ocr import plates_for_mode, read_crop_all_modes
+    from src.plates import VEHICLE, fuse_plates
+    det = FakeDetector([PLATE])
+    _, ocr, dplates = read_crop_all_modes(FakeReader(), IMG, crop(), codes=False, plates=True,
+                                          plate_detector=det)
+    _, want_ocr = read_crop(FakeReader(), IMG, crop(), codes=False, plates=True)
+    _, want_det = read_crop(FakeReader(), IMG, crop(), codes=False, plates=True,
+                            plate_detector=FakeDetector([PLATE]), plate_mode="detector")
+    _, want_both = read_crop(FakeReader(), IMG, crop(), codes=False, plates=True,
+                             plate_detector=FakeDetector([PLATE]), plate_mode="both")
+    assert ocr == want_ocr and dplates == want_det
+    assert sorted(r.plate for r in plates_for_mode(ocr, dplates, "both")) == \
+        sorted(r.plate for r in want_both)
+    # Same plate from both sources in one frame: still one frame's vote when fused.
+    same = FakeReader("WDX 7232")
+    _, o2, d2 = read_crop_all_modes(same, IMG, crop(), codes=False, plates=True,
+                                    plate_detector=FakeDetector([PLATE]))
+    union = plates_for_mode(o2, d2, "both")
+    assert len(union) == 2 and fuse_plates(union, VEHICLE, min_support=1).support == 1
+    assert plates_for_mode(o2, d2, "ocr") == o2 and plates_for_mode(o2, d2, "detector") == d2
+    with pytest.raises(ValueError):
+        plates_for_mode(o2, d2, "neither")
+
+
+def test_read_crop_all_modes_without_detector_has_no_detector_reads():
+    from src.live_ocr import read_crop_all_modes
+    _, ocr, dplates = read_crop_all_modes(FakeReader(), IMG, crop(), codes=False, plates=True)
+    assert [r.plate for r in ocr] == ["WDX7232"] and dplates == []
+
+
+def test_keep_job_crops_round_trip(tmp_path):
+    from src.live_ocr import keep_job_crops, load_kept_crops
+    src_dir = tmp_path / "spool" / "561"
+    src_dir.mkdir(parents=True)
+    a = src_dir / "1_7.jpg"
+    a.write_bytes(b"jpeg")
+    crops = [SpooledCrop("561", 1, 7, 1.5, (10.0, 10.0, 1010.0, 310.0), (0, 0), str(a)),
+             SpooledCrop("561", 1, 8, 1.75, (10.0, 10.0, 1010.0, 310.0), (0, 0),
+                         str(src_dir / "gone.jpg"))]           # deleted before keeping
+    folder = keep_job_crops("pass-1", crops, tmp_path / "kept")
+    a.unlink()                                                  # the OCR process deletes the spool copy
+    kept = load_kept_crops(folder)
+    assert len(kept) == 1 and kept[0].frame == 7 and kept[0].box == crops[0].box
+    assert Path(kept[0].path).read_bytes() == b"jpeg"
+    assert Path(kept[0].path).parent == tmp_path / "kept" / "pass-1" / "561"

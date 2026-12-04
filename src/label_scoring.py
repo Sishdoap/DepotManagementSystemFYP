@@ -108,8 +108,13 @@ def codes_at_level(row: Mapping[str, str], level: str) -> list[str]:
 
 def code_outcome(row: Mapping[str, str], level: str) -> str:
     """A real pass's codes at a trust level against its label (see module docstring)."""
+    return codes_outcome(codes_at_level(row, level), row)
+
+
+def codes_outcome(preds, row: Mapping[str, str]) -> str:
+    """Predicted codes (already at a trust level, e.g. from a re-read) against a row's label."""
     truth = (row.get("container_code") or "").upper().split()
-    preds = codes_at_level(row, level)
+    preds = [p.upper() for p in preds if p]
     if truth:
         return vehicle_outcome(preds, truth)
     if (row.get("code_legible") or "").strip() in NOT_LEGIBLE:

@@ -89,7 +89,8 @@ DONE = object()
 
 
 def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu,
-               plate_mode="ocr", plate_weights=None, plate_card=None, plate_cameras=None):
+               plate_mode="ocr", plate_weights=None, plate_card=None, plate_cameras=None,
+               keep_crops=None):
     """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
     event (OcrJob, always first), send the reads back (src.live_ocr.OcrService).
     With plate_mode detector/both the plate detector runs here too."""
@@ -99,7 +100,7 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.path.insert(0, str(root_dir))
-    from src.live_ocr import OcrService, PaddleTextReader
+    from src.live_ocr import OcrService, PaddleTextReader, keep_job_crops
     from src.live_pipeline import PrefetchJob
     reader = PaddleTextReader(use_gpu=use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
     detector = None
@@ -128,6 +129,8 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
             continue                                  # one crop read ahead
         job, reads, err = done
         results.put((job.pass_uid, reads, err or f"{time.time() - t0:.0f} s"))
+        if keep_crops:
+            keep_job_crops(job.pass_uid, job.crops, keep_crops)
         for c in job.crops:
             try:
                 os.remove(c.path)
@@ -204,6 +207,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plate-card", default="models/plate_detector_card.json")
     parser.add_argument("--no-prefetch", action="store_true",
                         help="Start OCR only once a truck's event is final (as before 2026-11-20).")
+    parser.add_argument("--keep-crops", default=None,
+                        help="Keep each final pass's crops (+ crops.json) under this folder for "
+                             "reading again later (scripts/reread_test_passes.py); results unchanged.")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
     return parser
@@ -269,7 +275,7 @@ def main():
     ocr = ctx.Process(target=ocr_worker, daemon=True, args=(
         jobs, results, roles, args.frames_per_camera or None, args.det_max_side or None,
         args.gpu_mem_mb or None, not args.cpu_ocr, args.plate_mode, args.plate_weights,
-        args.plate_card, args.plate_cameras))
+        args.plate_card, args.plate_cameras, args.keep_crops))
     ocr.start()
     kind, _, _ = results.get()                        # wait for PaddleOCR before taking the GPU
     assert kind == "ready"

@@ -15,15 +15,20 @@ from the offline event scripts:
 - predictions come from the truck_passes table, not events/fused/plates
   CSVs, and keep their support counts and the pipeline's notes;
 - the live pipeline saves only 640 px thumbnails (the largest crop per
-  camera), too small to read a code or plate. So for every camera of a
-  pass the script seeks the hour's recording to three moments of that
-  camera's longest track (20/50/80 % of its span; seeking 5 s early,
-  more than the 4 s keyframe interval, and decoding forward, since a
-  direct HEVC seek can smear the frame), finds the vehicle
-  with the same detector the pipeline used (largest box in the entry
-  lane, else largest box, else the lane itself) and saves a padded
-  full-resolution crop. Times map to the video with zero clock offsets,
-  as the replay used (no clock_offsets.yaml in the test hours);
+  camera), too small to read a code or plate, and no boxes. So for every
+  camera of a pass the script decodes the hour's recording at three
+  moments of that camera's longest track (20/50/80 % of its span; see
+  FrameReader for clean HEVC seeking), detects vehicles with the
+  pipeline's detector and crops the one that matches the pipeline's
+  thumbnail of the tracked vehicle (match_box: a parked car near camera
+  558 used to win as "largest box"). Times map to the video with zero
+  clock offsets, as the replay used (no clock_offsets.yaml in the test
+  hours);
+- plates are readable only for a second or two, usually between those
+  three moments, so on the plate cameras (561/560 front, 558/557 rear)
+  the track is sampled densely and the plate detector picks the two
+  frames with the biggest plate; the sheet shows those plates zoomed at
+  the top of the row (process_track);
 - the sheet has a row per replayed hour for vehicles the pipeline missed
   ("Add missed vehicle"), a "real pass" field for false passes and
   duplicates, and plate fields masked until "Show plates" is pressed
@@ -36,17 +41,18 @@ compares labels against pred_* — never against each other — so leaving a
 correct pre-fill unedited is fine, but every row must be checked.
 
 If labels.csv (exported from the sheet) is in the output folder it is
-the starting point: earlier labels win over new pre-fills, and rows the
-user added are kept.
+the starting point: a row already there keeps every label exactly as
+exported (blank included), and rows the user added are kept.
 
 Outputs (results/ is gitignored):
     results/test_replays/labels/labels_prefilled.csv
     results/test_replays/labels/label_sheet.html
-    results/test_replays/labels/crops/<row>_<camera>_<k>.jpg
+    results/test_replays/labels/crops/<row>_<camera>_<k>.jpg, _plate<j>.jpg, _platecar<j>.jpg
+    results/test_replays/labels/crops/<row>_<camera>.json   (done marker: that camera's images)
 
 Usage:
-    python scripts/make_test_label_sheet.py              # crops + sheet (~30 min first time)
-    python scripts/make_test_label_sheet.py --no-crops   # sheet only, from thumbnails
+    python scripts/make_test_label_sheet.py              # crops + sheet (~1 h first time)
+    python scripts/make_test_label_sheet.py --no-crops   # sheet only, from crops already made
 """
 
 import argparse
@@ -62,6 +68,8 @@ root_dir = current_dir.parent
 
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+import numpy as np
 
 from src.footage import find_recordings, load_camera_configs, parse_recording_name
 from src.vehicle_type import CLASSES as VEHICLE_CLASSES
@@ -87,6 +95,14 @@ CROP_MAX_WIDTH = 1600
 CROP_FRACTIONS = (0.2, 0.5, 0.8)
 SEEK_LEAD_S = 5.0      # > the recordings' 4 s keyframe interval
 VEHICLE_COCO = [2, 5, 6, 7]
+# Plates: front cameras see the prime mover's plate, rear cameras the trailer's.
+PLATE_CAMERAS = ("561", "560", "558", "557")
+PLATE_SAMPLE_FPS = 4.0
+PLATE_MAX_SAMPLES = 40
+PLATES_PER_CAMERA = 2
+PLATE_ZOOM_H = 160      # px height of the plate in the zoom
+MIN_SIMILARITY = 0.25   # colour match to the thumbnail below which no box is the vehicle
+LANE_BONUS = 0.15
 
 
 def hour_label(hour: str) -> str:
@@ -140,33 +156,37 @@ def prefilled_row(hour: str, n: int, p: dict) -> dict:
 
 
 def merge_existing(row: dict, old: dict) -> dict:
-    """Earlier labels win; a blank earlier label takes the new pre-fill and
-    asks for a re-check (same rule as make_label_sheet.py)."""
+    """A row already in labels.csv keeps every label as exported.
+
+    labels.csv comes from this sheet, so a blank field there is the user's
+    answer (e.g. a wrong pre-filled plate cleared because there is no
+    plate), not a gap to fill: unlike make_label_sheet.py, nothing is
+    re-filled and nothing is unchecked. Only pred_* columns are refreshed.
+    """
     merged = dict(row)
     merged.update({c: old[c] for c in LABEL_COLUMNS if c in old and not c.startswith("pred_")})
-    filled = [c for c in EDITABLE if c != "notes" and not old.get(c) and row[c]]
-    for c in filled:
-        merged[c] = row[c]
-    if filled:
-        merged["checked"] = "no"
-        merged["suggested"] = " ".join(sorted(set(merged.get("suggested", "").split()) | set(filled)))
     return merged
 
 
-def crop_requests(row_id: str, p: dict) -> list[tuple[str, float, str]]:
-    """(camera, wall-clock epoch, crop name) for the longest track per camera."""
+def longest_tracks(p: dict) -> dict:
+    """{camera: longest track of the pass on it}."""
     longest = {}
     for t in p["tracks"]:
         cam = t["camera"]
         if cam not in longest or t["end"] - t["start"] > longest[cam]["end"] - longest[cam]["start"]:
             longest[cam] = t
-    out = []
-    for cam, t in sorted(longest.items()):
-        span = t["end"] - t["start"]
-        fracs = CROP_FRACTIONS if span >= 1.0 else (0.5,)
-        for k, f in enumerate(fracs):
-            out.append((cam, t["start"] + f * span, f"{row_id}_{cam}_{k}.jpg"))
-    return out
+    return longest
+
+
+def sample_times(track: dict, want_plates: bool) -> tuple[list[float], list[float]]:
+    """(all times to decode, the 20/50/80 % times shown as general crops)."""
+    start, span = track["start"], track["end"] - track["start"]
+    general = [start + f * span for f in CROP_FRACTIONS] if span >= 1.0 else [start + 0.5 * span]
+    if not want_plates:
+        return general, general
+    n = int(min(PLATE_MAX_SAMPLES, max(3, span * PLATE_SAMPLE_FPS)))
+    dense = [start + span * i / (n - 1) for i in range(n)]
+    return sorted(set(dense) | set(general)), general
 
 
 def lane_bbox(lane):
@@ -174,63 +194,185 @@ def lane_bbox(lane):
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def pick_box(boxes, cfg):
-    """Largest vehicle box whose centre is in the entry lane, else largest box."""
+def colour_hist(bgr):
+    """Hue-saturation histogram of a picture, for telling vehicles apart by colour."""
+    import cv2
+
+    small = cv2.resize(bgr, (64, 64), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    h = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+    return cv2.normalize(h, h).flatten()
+
+
+def similarity(h1, h2) -> float:
+    import cv2
+
+    return 1.0 - float(cv2.compareHist(h1, h2, cv2.HISTCMP_BHATTACHARYYA))
+
+
+def match_box(frame, boxes, cfg, ref_hist):
+    """The detected box that is the tracked vehicle, or None.
+
+    The replay kept only the tracked vehicle's thumbnail, not its boxes, so
+    the box is the one that looks most like that thumbnail (colour
+    histogram), with a bonus for being in the entry lane. A vehicle parked
+    near the camera is large and often in view, but looks nothing like the
+    truck: it scores low and loses, and if nothing scores MIN_SIMILARITY
+    the caller shows the lane instead. Without a thumbnail: largest box in
+    the lane, else largest box (the old rule).
+    """
     from src.footage import point_in_polygon
 
     if not boxes:
-        return None
-    area = lambda b: (b[2] - b[0]) * (b[3] - b[1])
-    in_lane = [b for b in boxes if point_in_polygon((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, cfg.lane)]
-    return max(in_lane or boxes, key=area)
+        return None, None
+    in_lane = lambda b: point_in_polygon((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, cfg.lane)
+    if ref_hist is None:
+        area = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+        return max([b for b in boxes if in_lane(b)] or boxes, key=area), None
+    scored = []
+    for b in boxes:
+        x1, y1, x2, y2 = (int(v) for v in b)
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            continue
+        sim = similarity(ref_hist, colour_hist(frame[y1:y2, x1:x2]))
+        scored.append((sim + (LANE_BONUS if in_lane(b) else 0.0), sim, b))
+    if not scored:
+        return None, None
+    _, sim, b = max(scored)
+    return (b, sim) if sim >= MIN_SIMILARITY else (None, sim)
 
 
-def save_crops(hour_dir: Path, requests, configs, out_dir: Path, model) -> int:
-    """Seek each camera's recording once, in time order, and save the crops."""
+def padded(frame, box, pad=0.10):
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = box
+    px, py = (x2 - x1) * pad, (y2 - y1) * pad
+    ox, oy = max(0, int(x1 - px)), max(0, int(y1 - py))
+    return frame[oy:min(h, int(y2 + py)), ox:min(w, int(x2 + px))], (ox, oy)
+
+
+def shrink(img, max_width=CROP_MAX_WIDTH):
+    import cv2
+
+    if img.shape[1] <= max_width:
+        return img
+    s = max_width / img.shape[1]
+    return cv2.resize(img, (max_width, int(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
+
+
+class FrameReader:
+    """Frames of one recording at increasing times, decoded cleanly.
+
+    Seeking straight to an HEVC frame can decode it without its reference
+    frames (smeared picture, "Could not find ref with POC"; 17 Nov 15:00's
+    files also have no seek index). So it seeks SEEK_LEAD_S early — more
+    than the 4 s keyframe interval — and decodes forward, or just decodes
+    forward when the next time is close ahead.
+    """
+
+    def __init__(self, path):
+        import cv2
+
+        self.cv2 = cv2
+        self.cap = cv2.VideoCapture(str(path))
+        self.pos = None
+
+    def at(self, seconds: float):
+        cv2, cap = self.cv2, self.cap
+        seconds = max(0.0, seconds)
+        if self.pos is None or not (self.pos <= seconds < self.pos + SEEK_LEAD_S + 3):
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, seconds - SEEK_LEAD_S) * 1000)
+        ok = True
+        while ok and cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 < seconds:
+            ok = cap.grab()
+        ok, frame = cap.retrieve() if ok else (False, None)
+        self.pos = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 if ok else None
+        return frame if ok else None
+
+    def release(self):
+        self.cap.release()
+
+
+def process_track(reader, started_at: float, row_id: str, cam: str, track: dict, cfg,
+                  ref_hist, vehicle_model, plate_detector, out_dir: Path) -> list:
+    """Crops of one camera's track; returns [(kind, caption, file name)].
+
+    kind "crop": the vehicle at 20/50/80 % of the track. On plate cameras
+    the track is also sampled densely (PLATE_SAMPLE_FPS, at most
+    PLATE_MAX_SAMPLES frames), the plate detector runs on the vehicle in
+    each frame, and the PLATES_PER_CAMERA frames with the biggest, surest
+    plate (≥ 1 s apart) add kind "plate" (the plate zoomed, full
+    resolution) and kind "plate_vehicle" (the vehicle in that frame). The
+    detector only finds where a plate is; it reads nothing, so the
+    labeller reads the plate without seeing the pipeline's answer first.
+    """
+    import cv2
+    from src.plate_detector import plate_patch
+
+    want_plates = plate_detector is not None and cam in PLATE_CAMERAS
+    times, general = sample_times(track, want_plates)
+    general = set(general)
+    out, candidates, k = [], [], 0
+    for t in times:
+        frame = reader.at(t - started_at)            # zero clock offsets, as replayed
+        if frame is None:
+            continue
+        res = vehicle_model.predict(frame, imgsz=1280, conf=0.1, classes=VEHICLE_COCO, verbose=False)[0]
+        boxes = [tuple(map(float, b)) for b in res.boxes.xyxy.tolist()]
+        box, sim = match_box(frame, boxes, cfg, ref_hist)
+        clock = datetime.fromtimestamp(t).strftime("%H:%M:%S")
+        if t in general:
+            crop, _ = padded(frame, box or lane_bbox(cfg.lane))
+            name = f"{row_id}_{cam}_{k}.jpg"
+            cv2.imwrite(str(out_dir / name), shrink(crop), [cv2.IMWRITE_JPEG_QUALITY, 85])
+            note = "" if box is not None else " (vehicle not found: lane area)"
+            out.append(("crop", f"camera {cam}, {clock}{note}", name))
+            k += 1
+        if want_plates and box is not None:
+            vcrop, (ox, oy) = padded(frame, box, pad=0.05)
+            plates = plate_detector.detect(np.ascontiguousarray(vcrop[:, :, ::-1]))
+            if plates:
+                pb = max(plates, key=lambda q: q.conf * (q.y2 - q.y1))
+                patch, _, _ = plate_patch(np.ascontiguousarray(vcrop[:, :, ::-1]), pb,
+                                          margin=0.6, min_plate_h=PLATE_ZOOM_H, max_scale=6.0)
+                candidates.append((pb.conf * (pb.y2 - pb.y1), t, clock, pb.conf,
+                                   patch[:, :, ::-1].copy(), shrink(vcrop)))
+    chosen = []
+    for c in sorted(candidates, key=lambda c: -c[0]):
+        if len(chosen) < PLATES_PER_CAMERA and all(abs(c[1] - o[1]) >= 1.0 for o in chosen):
+            chosen.append(c)
+    for j, (_, t, clock, conf, patch, vcrop) in enumerate(sorted(chosen, key=lambda c: c[1])):
+        pname, vname = f"{row_id}_{cam}_plate{j}.jpg", f"{row_id}_{cam}_platecar{j}.jpg"
+        cv2.imwrite(str(out_dir / pname), patch, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        cv2.imwrite(str(out_dir / vname), vcrop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        out.append(("plate", f"plate zoom, camera {cam}, {clock} (detector conf {conf:.2f})", pname))
+        out.append(("plate_vehicle", f"camera {cam}, {clock}: frame of the plate zoom", vname))
+    return out
+
+
+def make_crops(hour_dir: Path, jobs, configs, out_dir: Path, vehicle_model, plate_detector) -> int:
+    """Run the jobs of one hour, camera by camera in time order. A finished
+    (row, camera) writes <row>_<camera>.json listing its images, so a
+    re-run skips it."""
     import cv2
 
     videos = find_recordings(hour_dir)
+    done = 0
     by_cam = {}
-    for cam, t, name in requests:
-        if not (out_dir / name).exists() and cam in videos:
-            by_cam.setdefault(cam, []).append((t, name))
-    saved = 0
-    for cam, reqs in by_cam.items():
-        info = parse_recording_name(videos[cam].name)
-        cap = cv2.VideoCapture(str(videos[cam]))
-        pos = None                                         # seconds of the next frame to decode
-        for t, name in sorted(reqs):
-            seconds = max(0.0, t - info.started_at.timestamp())   # zero clock offsets, as replayed
-            # Seeking straight to an HEVC frame can decode it without its reference
-            # frames (smeared picture, "Could not find ref with POC"). So seek a few
-            # seconds early and decode forward, or just decode forward when the
-            # target is close ahead.
-            if pos is None or not (pos <= seconds < pos + SEEK_LEAD_S + 3):
-                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, seconds - SEEK_LEAD_S) * 1000)
-            ok = True
-            while ok and cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 < seconds:
-                ok = cap.grab()
-            ok, frame = cap.retrieve() if ok else (False, None)
-            pos = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if not ok:
-                pos = None
-                continue
-            res = model.predict(frame, imgsz=1280, conf=0.1, classes=VEHICLE_COCO, verbose=False)[0]
-            boxes = [tuple(map(float, b)) for b in res.boxes.xyxy.tolist()]
-            box = pick_box(boxes, configs[cam]) or lane_bbox(configs[cam].lane)
-            h, w = frame.shape[:2]
-            x1, y1, x2, y2 = box
-            px, py = (x2 - x1) * 0.10, (y2 - y1) * 0.10
-            crop = frame[max(0, int(y1 - py)):min(h, int(y2 + py)),
-                         max(0, int(x1 - px)):min(w, int(x2 + px))]
-            if crop.shape[1] > CROP_MAX_WIDTH:
-                s = CROP_MAX_WIDTH / crop.shape[1]
-                crop = cv2.resize(crop, (CROP_MAX_WIDTH, int(crop.shape[0] * s)),
-                                  interpolation=cv2.INTER_AREA)
-            cv2.imwrite(str(out_dir / name), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            saved += 1
-        cap.release()
-    return saved
+    for job in jobs:
+        if not (out_dir / f"{job['row']}_{job['cam']}.json").exists() and job["cam"] in videos:
+            by_cam.setdefault(job["cam"], []).append(job)
+    for cam, cam_jobs in by_cam.items():
+        started_at = parse_recording_name(videos[cam].name).started_at.timestamp()
+        reader = FrameReader(videos[cam])
+        for job in sorted(cam_jobs, key=lambda j: j["track"]["start"]):
+            thumb = cv2.imread(str(job["thumb"])) if job["thumb"] else None
+            ref = colour_hist(thumb) if thumb is not None else None
+            imgs = process_track(reader, started_at, job["row"], cam, job["track"], configs[cam],
+                                 ref, vehicle_model, plate_detector, out_dir)
+            (out_dir / f"{job['row']}_{cam}.json").write_text(json.dumps(imgs))
+            done += 1
+        reader.release()
+    return done
 
 
 def read_csv(path):
@@ -246,21 +388,26 @@ def main():
     parser.add_argument("--config", default="config/cameras.yaml")
     parser.add_argument("--model", default="models/yolov8n.pt")
     parser.add_argument("--no-crops", action="store_true",
-                        help="Skip the full-resolution crops (sheet shows thumbnails only).")
+                        help="Skip making crops (the sheet shows the crops already made).")
+    parser.add_argument("--crop-hours", nargs="*", default=None,
+                        help="Make crops only for these hours, e.g. 2026-11-16_0700 (default: all).")
     args = parser.parse_args()
 
     replays = Path(args.replays_dir)
     out_dir = replays / "labels"
-    (out_dir / "crops").mkdir(parents=True, exist_ok=True)
+    crops_dir = out_dir / "crops"
+    crops_dir.mkdir(parents=True, exist_ok=True)
     hours = sorted(p.name for p in replays.iterdir() if (p / "DONE").exists() and (p / "check.db").exists())
     if not hours:
         sys.exit(f"no finished replays in {replays}")
 
     configs = load_camera_configs(args.config)
-    model = None
+    vehicle_model = plate_detector = None
     if not args.no_crops:
         from ultralytics import YOLO
-        model = YOLO(args.model)
+        from src.plate_detector import UltralyticsPlateDetector
+        vehicle_model = YOLO(args.model)
+        plate_detector = UltralyticsPlateDetector()
 
     existing_path = out_dir / "labels.csv"
     existing = {r["row"]: r for r in read_csv(existing_path)} if existing_path.exists() else {}
@@ -269,30 +416,38 @@ def main():
     for hour in hours:
         date, hh = hour.split("_")
         passes = load_passes(replays / hour / "check.db")
-        reqs = []
+        jobs, hour_rows = [], []
         for n, p in enumerate(passes, 1):
             row = prefilled_row(hour, n, p)
             if row["row"] in existing:
                 row = merge_existing(row, existing[row["row"]])
             rows.append(row)
-            reqs += [(cam, t, name) for cam, t, name in crop_requests(row["row"], p)]
-            thumbs = [(f"pipeline thumbnail — camera {cam}", f"../{hour}/live/thumbs/{p['pass_uid']}_{cam}.jpg")
-                      for cam in p["cameras"].split()
-                      if (replays / hour / "live" / "thumbs" / f"{p['pass_uid']}_{cam}.jpg").exists()]
-            crops = [(f"camera {cam}, {datetime.fromtimestamp(t).strftime('%H:%M:%S')}", f"crops/{name}")
-                     for cam, t, name in crop_requests(row["row"], p)]
-            images[row["row"]] = {"crops": crops, "thumbs": thumbs}
-        if model is not None:
-            saved = save_crops(Path(args.recordings) / date / hh, reqs, configs, out_dir / "crops", model)
-            total += saved
-            print(f"{hour}: {len(passes)} passes, {saved} new crops", flush=True)
+            thumbs_dir = replays / hour / "live" / "thumbs"
+            thumbs = [(f"pipeline thumbnail, camera {cam}", f"../{hour}/live/thumbs/{p['pass_uid']}_{cam}.jpg")
+                      for cam in p["cameras"].split() if (thumbs_dir / f"{p['pass_uid']}_{cam}.jpg").exists()]
+            for cam, track in sorted(longest_tracks(p).items()):
+                thumb = thumbs_dir / f"{p['pass_uid']}_{cam}.jpg"
+                jobs.append({"row": row["row"], "cam": cam, "track": track,
+                             "thumb": thumb if thumb.exists() else None})
+            images[row["row"]] = {"thumbs": thumbs}
+            hour_rows.append((row["row"], sorted(longest_tracks(p))))
+        if vehicle_model is not None and (args.crop_hours is None or hour in args.crop_hours):
+            n_done = make_crops(Path(args.recordings) / date / hh, jobs, configs, crops_dir,
+                                vehicle_model, plate_detector)
+            total += n_done
+            print(f"{hour}: {len(passes)} passes, {n_done} camera tracks cropped", flush=True)
+        for row_id, cams in hour_rows:
+            listed = []
+            for cam in cams:
+                f = crops_dir / f"{row_id}_{cam}.json"
+                if f.exists():
+                    listed += json.loads(f.read_text())
+            by_kind = lambda kind: [(cap, f"crops/{name}") for k, cap, name in listed
+                                    if k == kind and (crops_dir / name).exists()]
+            images[row_id].update(plates=by_kind("plate"), crops=by_kind("crop") + by_kind("plate_vehicle"))
     # Rows the user added (missed vehicles) are kept from labels.csv.
     known = {r["row"] for r in rows}
     rows += [{c: r.get(c, "") for c in LABEL_COLUMNS} for k, r in existing.items() if k not in known]
-    for r in rows:     # drop crops that could not be read
-        if r["row"] in images:
-            images[r["row"]]["crops"] = [c for c in images[r["row"]]["crops"]
-                                         if (out_dir / c[1]).exists()]
 
     with (out_dir / "labels_prefilled.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=LABEL_COLUMNS)
@@ -300,7 +455,7 @@ def main():
         writer.writerows(rows)
     (out_dir / "label_sheet.html").write_text(render_html(rows, images, hours))
     print(f"{len(rows)} rows from {len(hours)} hours -> {out_dir}/label_sheet.html "
-          f"({total} new crops)")
+          f"({total} camera tracks cropped this run)")
     if existing:
         print(f"Started from existing {existing_path} ({len(existing)} rows)")
 
@@ -353,6 +508,10 @@ HTML_TEMPLATE = """<!doctype html>
   .imgs figcaption { color:var(--muted); font-size:12px; margin-top:2px; }
   .imgs details { grid-column:1 / -1; }
   .imgs details summary { cursor:pointer; color:var(--muted); font-size:12px; }
+  .plates { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;
+            padding-bottom:8px; border-bottom:1px dashed var(--line); }
+  .plates img { max-height:220px; width:auto; }
+  .noplate { grid-column:1 / -1; color:var(--muted); font-size:12px; margin:0; }
   .thumbs { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
   .thumbs img { max-height:160px; }
   form { padding:12px 14px; border-left:1px solid var(--line); display:flex; flex-direction:column; gap:7px; }
@@ -484,7 +643,10 @@ function images(row) {
     `<figure><img src="${src}" alt="${esc(cap)}" loading="lazy"><figcaption>${esc(cap)}</figcaption></figure>`;
   const thumbs = im.thumbs.length
     ? `<details><summary>pipeline thumbnails (${im.thumbs.length})</summary><div class="thumbs">${im.thumbs.map(fig).join("")}</div></details>` : "";
-  return (im.crops.map(fig).join("") || "<p>No full-resolution crops.</p>") + thumbs;
+  const plates = (im.plates || []).length
+    ? `<div class="plates">${im.plates.map(fig).join("")}</div>`
+    : `<p class="noplate">No plate found by the detector on cameras 561/560/558/557.</p>`;
+  return plates + ((im.crops || []).map(fig).join("") || "<p>No full-resolution crops.</p>") + thumbs;
 }
 function card(row) {
   const pred = row.added === "yes" ? "" : `<div class="pred">Pipeline: ${esc(row.pred_vehicle_type) || "–"}

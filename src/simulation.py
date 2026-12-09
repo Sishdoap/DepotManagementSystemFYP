@@ -75,6 +75,15 @@ class SimulationConfig:
     throughput_window_seconds: int = 600        # rolling window for router
     warmup_seconds: float = 0.0                 # trucks arriving earlier are excluded from stats
     seed: int = 0                                # for reproducibility
+    # Capacity-class mix of arriving trucks, {class: share}, e.g. measured
+    # from the depot recordings (scripts/measure_arrivals.py). None = no
+    # classes (every truck "unknown", factor 1) — the FYP1 behaviour.
+    class_mix: Optional[tuple[tuple[str, float], ...]] = None
+    # Multiplier on the gate's service-time draw per class, {class: factor};
+    # classes not listed get 1. The recordings show no gate stop to time
+    # (trucks drive through the camera checkpoint in ~20 s), so these are
+    # assumptions, reported as such.
+    class_service_factor: Optional[tuple[tuple[str, float], ...]] = None
 
 
 # --- Per-truck record (in-memory) ---
@@ -85,6 +94,7 @@ class Truck:
     truck_id: int
     arrived_at: float
     plate: str
+    capacity_class: str = "unknown"             # drawn from SimulationConfig.class_mix
     event_id: Optional[int] = None              # set after DB insert
     assigned_gate: Optional[str] = None
     assigned_at: Optional[float] = None
@@ -161,6 +171,17 @@ class DepotSimulation:
         self._rng_service = random.Random(config.seed + 1)
         self._rng_plates = random.Random(config.seed + 2)
         self._np_rng = np.random.default_rng(config.seed + 3)
+        # Own stream, so turning the class mix on leaves arrival times and
+        # service draws of the same seed unchanged.
+        self._rng_class = random.Random(config.seed + 4)
+        self._class_factor = dict(config.class_service_factor or ())
+        if config.class_mix:
+            names, shares = zip(*config.class_mix)
+            if any(s < 0 for s in shares) or sum(shares) <= 0:
+                raise ValueError(f"class_mix needs non-negative shares with a positive sum, got {config.class_mix}")
+            self._class_names, self._class_shares = list(names), list(shares)
+        else:
+            self._class_names, self._class_shares = None, None
 
         # Per-gate state. Each gate is a SimPy Resource with capacity=1.
         self.gates: dict[str, simpy.Resource] = {
@@ -220,6 +241,10 @@ class DepotSimulation:
                 truck_id=self._truck_id_counter,
                 arrived_at=self.env.now,
                 plate=f"W{self._rng_plates.randint(1000, 9999)}",
+                capacity_class=(
+                    self._rng_class.choices(self._class_names, weights=self._class_shares)[0]
+                    if self._class_names else "unknown"
+                ),
             )
 
             # Persist arrival.
@@ -329,7 +354,7 @@ class DepotSimulation:
                 self._n_recoveries += 1
 
             # Service time (this is what makes gates heterogeneous).
-            service_time = self._sample_service_time(gate_id)
+            service_time = self._sample_service_time(gate_id, truck.capacity_class)
             yield self.env.timeout(service_time)
 
             # Departure.
@@ -416,10 +441,11 @@ class DepotSimulation:
             ),
         )
 
-    def _sample_service_time(self, gate_id: str) -> float:
+    def _sample_service_time(self, gate_id: str, capacity_class: str = "unknown") -> float:
+        """Gate draw times the class factor (1 without classes)."""
         gc = self.gate_configs[gate_id]
         sample = self._rng_service.gauss(gc.mean_service_seconds, gc.std_service_seconds)
-        return max(0.1, sample)
+        return max(0.1, sample * self._class_factor.get(capacity_class, 1.0))
 
     def _log_hold(self, truck: Truck, reason: Optional[str]) -> None:
         """Persist why the head truck is being held, if the router held it.

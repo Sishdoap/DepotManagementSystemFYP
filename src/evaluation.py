@@ -21,7 +21,7 @@ import random
 import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -55,6 +55,10 @@ class EvaluationConfig:
     n_workers: int = 0     # 0 = auto (os.cpu_count())
     seed_offset: int = 0   # seeds are seed_offset .. seed_offset + n_seeds - 1;
                            # tune parameters on a different offset than you evaluate on
+    # Capacity classes (see SimulationConfig): measured mix + assumed
+    # service-time factors. None = FYP1 behaviour (no classes).
+    class_mix: Optional[tuple[tuple[str, float], ...]] = None
+    class_service_factor: Optional[tuple[tuple[str, float], ...]] = None
 
 
 # --- Per-run output ---
@@ -90,7 +94,7 @@ class RunRecord:
 def _run_one(args) -> RunRecord:
     """Run a single simulation. Used by the multiprocessing pool.
 
-    Args is a tuple because pool.imap_unordered passes one positional arg.
+    Args is a tuple because pool.imap passes one positional arg.
     """
     router_name, router_builder, rate, seed, eval_config = args
 
@@ -105,6 +109,8 @@ def _run_one(args) -> RunRecord:
             image_config=CLEAN,
             gates=eval_config.gates,
             warmup_seconds=eval_config.warmup_seconds,
+            class_mix=eval_config.class_mix,
+            class_service_factor=eval_config.class_service_factor,
         ),
         router=router_builder(seed),
         ocr=MockOCRAdapter(error_rate=eval_config.ocr_error_rate, rng=random.Random(seed)),
@@ -190,8 +196,10 @@ def run_evaluation(
             if progress and (i + 1) % 10 == 0:
                 print(f"  {i + 1}/{len(tasks)} complete")
     else:
+        # imap (ordered), not imap_unordered: records come back in task order,
+        # so results.csv is byte-identical between runs of the same grid.
         with mp.Pool(n_workers) as pool:
-            for i, rec in enumerate(pool.imap_unordered(_run_one, tasks)):
+            for i, rec in enumerate(pool.imap(_run_one, tasks)):
                 results.append(rec)
                 if progress and (i + 1) % 10 == 0:
                     print(f"  {i + 1}/{len(tasks)} complete")
@@ -249,6 +257,10 @@ def summarize_cells(records: list[RunRecord]) -> list[CellSummary]:
 
     out = []
     for (name, rate), recs in sorted(grouped.items()):
+        # Seed order, not arrival order: the bootstrap's fixed-seed resampling
+        # picks by position, so the order the parallel workers finished in
+        # would otherwise move the CI bounds from one run to the next.
+        recs = sorted(recs, key=lambda r: r.seed)
         soj_m, soj_lo, soj_hi = bootstrap_ci([r.mean_sojourn for r in recs])
         soj95_m, soj95_lo, soj95_hi = bootstrap_ci([r.p95_sojourn for r in recs])
         mean_m, mean_lo, mean_hi = bootstrap_ci([r.mean_wait for r in recs])

@@ -128,6 +128,41 @@ class TestSummarize:
         cells = summarize_cells(records)
         assert len(cells) == 2 * 2   # 2 routers × 2 rates
 
+    def test_ci_independent_of_record_order(self):
+        # Parallel workers finish in any order; the bootstrap CI must not move with it.
+        config = EvaluationConfig(
+            arrival_rates=(2.0,),
+            n_seeds=8,
+            duration_seconds=600.0,
+            warmup_seconds=0.0,
+            n_workers=1,
+        )
+        records = run_evaluation({"StrictFIFO": lambda seed: StrictFIFORouter()}, config,
+                                 progress=False)
+        shuffled = list(records)
+        random.Random(1).shuffle(shuffled)
+        assert [r.seed for r in shuffled] != [r.seed for r in records]
+        assert summarize_cells(shuffled) == summarize_cells(records)
+
+
+def _strict_fifo(seed):
+    """Module-level builder: the parallel path pickles builders to the workers."""
+    return StrictFIFORouter()
+
+
+class TestParallelOrder:
+    def test_parallel_records_in_task_order(self):
+        config = EvaluationConfig(
+            arrival_rates=(2.0, 2.5),
+            n_seeds=4,
+            duration_seconds=300.0,
+            warmup_seconds=0.0,
+            n_workers=2,
+        )
+        records = run_evaluation({"StrictFIFO": _strict_fifo}, config, progress=False)
+        assert [(r.arrival_rate, r.seed) for r in records] == [
+            (rate, seed) for rate in (2.0, 2.5) for seed in range(4)]
+
 
 class TestPairwiseTests:
     def test_returns_one_per_comparison(self):

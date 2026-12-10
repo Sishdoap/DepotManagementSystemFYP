@@ -20,8 +20,9 @@ algorithm: replaying a recording through it gives exactly the batch events
   last camera. Final events are reported once and never change.
 - A provisional event is **in view** (`LiveUpdate.in_view`) while a track
   that may belong to it is still in progress (one that began while the
-  truck was in view and has been in its camera's entry lane — a parked
-  car re-tracked as the truck hides it is not); otherwise the truck has left
+  truck was in view, has been in its camera's entry lane and is big and
+  near enough to pass — a parked car re-tracked as the truck hides it is
+  not); otherwise the truck has left
   every camera and the event only waits out the rule above (the dashboard
   shows it as a truck that has left, not one in view).
 - "Now" is the *slowest* camera's wall-clock time, so a camera that lags
@@ -125,23 +126,43 @@ class LiveEventAssembler:
                         if latest - dets[-1].t >= self.track_timeout_s for d in dets]
         return out
 
-    def active_track_starts(self) -> list[datetime]:
-        """Wall-clock start of every track still in progress that has been in its entry lane.
+    def _may_become_pass(self, camera: str, dets: list[Detection]) -> bool:
+        """Could this unfinished track still be kept as a pass (src.footage.pass_rejections)?
 
-        Only such a track can still become a pass (the lane rule needs half
-        its boxes in the lane). A vehicle parked beside the lane is tracked
-        for as long as it stands there, and it is re-tracked under a new id
-        whenever a truck drives past and hides it, so that new track begins
-        while the truck is in view; counting it would hold the truck's event
-        open for as long as the car stays parked (found when COCO car was
-        added, 2026-11-21: two 12 Aug trucks were held for over 15 minutes).
+        Same lane, size and nearness limits, on the track so far.
+        """
+        cfg = self.configs[camera]
+        return (any(cfg.in_lane(d) for d in dets)
+                and any(d.longest_side >= cfg.min_box_px for d in dets)
+                and (cfg.min_bottom_px is None or any(d.box[3] >= cfg.min_bottom_px for d in dets)))
+
+    def active_track_starts(self, since: Optional[datetime] = None) -> list[datetime]:
+        """Wall-clock start of every track still in progress that may become a pass.
+
+        Tracks that began before `since` are skipped (they cannot hold an
+        event, and a parked car's track grows for hours).
+
+        A vehicle parked beside the lane is tracked for as long as it stands
+        there, and it is re-tracked under a new id whenever a truck drives
+        past and hides it, so that new track begins while the truck is in
+        view; counting it would hold the truck's event open for as long as
+        the car stays parked. The lane test alone (2026-11-21, when COCO car
+        was added: two 12 Aug trucks were held for over 15 minutes) does not
+        stop this on the side cameras 557/560: they look across the lane, so
+        the lane polygon also covers the car park behind it, and live trucks
+        stayed "in view" for minutes after leaving (2026-12-10). Those cars
+        are too small and too far up the image ever to be kept as a pass, so
+        the pass rule's size and nearness limits apply here too.
         """
         out = []
         for cam, by_id in self.tracks.items():
             latest = self.latest_t.get(cam, float("-inf"))
-            cfg = self.configs[cam]
-            out += [self.wall(cam, dets[0].t) for dets in by_id.values()
-                    if latest - dets[-1].t < self.track_timeout_s and any(cfg.in_lane(d) for d in dets)]
+            for dets in by_id.values():
+                if latest - dets[-1].t >= self.track_timeout_s:
+                    continue
+                start = self.wall(cam, dets[0].t)
+                if (since is None or start >= since) and self._may_become_pass(cam, dets):
+                    out.append(start)
         return out
 
     def update(self, final_all: bool = False) -> LiveUpdate:
@@ -151,8 +172,9 @@ class LiveEventAssembler:
         ex = extract_events(tracks, self.configs, self.recordings, **self.assembly_kwargs)
         events = ex.events
         result = LiveUpdate(now=now)
-        active_starts = [] if final_all else self.active_track_starts()
         tol = timedelta(seconds=self.assembly_kwargs["clock_tolerance_s"])
+        open_since = [e.first_seen - tol for e in events if event_id(e) not in self.final_ids]
+        active_starts = [] if final_all or not open_since else self.active_track_starts(min(open_since))
         for e in events:
             eid = event_id(e)
             if eid in self.final_ids:

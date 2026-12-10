@@ -107,6 +107,27 @@ def test_parked_car_outside_the_lane_does_not_hold_the_event():
     assert len(up.finalized) == 1 and up.in_view == set()
 
 
+@pytest.mark.parametrize("box, held", [
+    ((2500, 820, 2770, 920), False),     # car park behind the lane: small and far
+    ((1000, 800, 2300, 1100), False),    # big enough, but its wheels are behind the lane
+    ((1000, 400, 2300, 1300), True),     # a truck standing in the lane
+])
+def test_only_a_vehicle_near_enough_to_pass_holds_the_event(box, held):
+    # A side camera looks across the lane, so its lane polygon also covers the car park behind.
+    configs = {"561": cfg("561", "cab"),
+               "557": CameraConfig(camera="557", role="side", lane=LANE, min_box_px=1200, min_bottom_px=1250)}
+    live = LiveEventAssembler(configs, {c: RecordingInfo(c, START) for c in configs})
+    for d in track("561", 1, 0, 10):
+        live.add_frame("561", d.t, [d])
+    for i in range(int(195 / 0.25)):     # first seen while the truck passes, still there minutes later
+        t = 5 + i * 0.25
+        live.add_frame("557", t, [Detection(t=t, frame=0, label="car", conf=0.5, box=box, track_id=9)])
+    live.add_frame("561", 200.0, [])
+    up = live.update()
+    assert len(up.finalized) == (0 if held else 1)
+    assert len(up.in_view) == (1 if held else 0)
+
+
 def test_held_event_keeps_its_tracks_past_keep_s():
     live = LiveEventAssembler(CONFIGS, RECS, keep_s=60)
     for d in track("561", 1, 0, 10):

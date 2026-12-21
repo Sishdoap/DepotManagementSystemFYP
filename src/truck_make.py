@@ -24,8 +24,17 @@ Design decisions, from the card and the other repo's predict.py:
 - Probabilities are mapped by class name (model.names is alphabetical),
   then **temperature-calibrated** with the card's T: softmax(log(p) / T).
 - Decide per truck: average the calibrated probabilities over the truck's
-  561 frames; "unknown" when the top mean is below the card's
+  561 **front frames**; "unknown" when the top mean is below the card's
   `unknown_threshold` (0.5, chosen by the user, not fitted).
+- **Front frames** (added 2026-11-20, after a live truck whose 561 frames
+  were mostly the passing container): a frame counts when its box does not
+  touch the image edge and the model does not rank `make_not_visible`
+  first. Close to the camera the truck fills the frame, its box touches
+  the bottom edge and the crop shows the container or the cab roof, not
+  the grille. The edge rule mirrors the other repo's choice of training
+  crops (stream_visits.py down-weights edge-touching boxes 0.3x when
+  picking a visit's crops). If no frame is a front frame, all 561 frames
+  are used, as before. Checked on the 12 Aug hour (development data).
 - Only for vehicle types the card lists (`applies_to_types`: container
   carrier, tanker, box truck) — and for "unknown" type, since most unknowns
   on the footage are container trucks. A light vehicle or "other" gets no
@@ -73,6 +82,12 @@ def calibrate(p: np.ndarray, temperature: float) -> np.ndarray:
     z = np.log(np.clip(p / p.sum(), 1e-12, 1.0)) / float(temperature)
     e = np.exp(z - z.max())
     return e / e.sum()
+
+
+def touches_edge(box, width: int, height: int, tol: float = 0.01) -> bool:
+    """True when a box reaches within `tol` of the image border (the other repo's rule)."""
+    x1, y1, x2, y2 = box
+    return x1 < tol * width or y1 < tol * height or x2 > (1 - tol) * width or y2 > (1 - tol) * height
 
 
 def letterbox(img: np.ndarray, fill: int = 114) -> np.ndarray:
@@ -134,6 +149,11 @@ class FrameMake:
     camera: str
     frame: int
     probs: dict
+    at_edge: bool = False        # box touches the image border (truck too close: no grille)
+
+    @property
+    def is_front(self) -> bool:
+        return not self.at_edge and max(self.probs, key=self.probs.get) != NOT_VISIBLE
 
 
 @dataclass
@@ -141,26 +161,40 @@ class FusedMake:
     make: Optional[str]          # a class, UNKNOWN, or None when make does not apply
     conf: float = 0.0            # mean probability of the top class
     top: Optional[str] = None    # top class even when below the threshold
-    frames: int = 0
+    frames: int = 0              # frames averaged
     mean: dict = field(default_factory=dict)
+    total: int = 0               # 561 frames of the truck (front or not)
+    front: bool = False          # averaged over front frames only
+    best_frame: Optional[int] = None   # averaged frame with the highest p(top): the card's picture
+
+    @property
+    def note(self) -> Optional[str]:
+        if not self.total:
+            return None
+        which = "front frames" if self.front else "frames (no front frame)"
+        return f"{self.frames} of {self.total} 561 {which}, p={self.conf:.2f}"
 
 
 def fuse_make(frames: Iterable[FrameMake], vehicle_type: str, *, threshold: float = 0.5,
               applies_to: Iterable[str] = DEFAULT_APPLIES_TO,
               cameras: Iterable[str] = MAKE_CAMERAS) -> FusedMake:
-    """Average a truck's make probabilities; UNKNOWN below `threshold`.
+    """Average a truck's make probabilities over its front frames; UNKNOWN below `threshold`.
 
     None when the vehicle type has no make in the model's sense (light
     vehicle, other); a truck of applicable or unknown type that 561 never
-    classified is UNKNOWN.
+    classified is UNKNOWN. Without any front frame all frames are averaged.
     """
     if vehicle_type != UNKNOWN and vehicle_type not in set(applies_to):
         return FusedMake(None)
     keep = set(cameras)
-    frames = [f for f in frames if f.camera in keep]
+    frames = sorted((f for f in frames if f.camera in keep), key=lambda f: f.frame)
     if not frames:
         return FusedMake(UNKNOWN)
-    classes = list(frames[0].probs)
-    mean = {c: float(np.mean([f.probs.get(c, 0.0) for f in frames])) for c in classes}
+    front = [f for f in frames if f.is_front]
+    used = front or frames
+    classes = list(used[0].probs)
+    mean = {c: float(np.mean([f.probs.get(c, 0.0) for f in used])) for c in classes}
     top = max(classes, key=mean.get)
-    return FusedMake(top if mean[top] >= threshold else UNKNOWN, mean[top], top, len(frames), mean)
+    best = max(used, key=lambda f: f.probs.get(top, 0.0)).frame
+    return FusedMake(top if mean[top] >= threshold else UNKNOWN, mean[top], top, len(used), mean,
+                     total=len(frames), front=bool(front), best_frame=best)

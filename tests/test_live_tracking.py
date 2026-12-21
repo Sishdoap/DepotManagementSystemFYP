@@ -54,6 +54,18 @@ def test_one_batch_and_a_tracker_per_camera():
     assert mct.step([]) == {}
 
 
+def test_cars_are_tracked_as_vehicles():
+    from src.live_tracking import VEHICLE_CLASSES
+
+    class CarTracker(FakeTracker):
+        def update(self, det, img):
+            return np.array([[10, 20, 410, 220, 3, 0.7, 2, 0]], dtype=float)   # COCO class 2
+
+    assert VEHICLE_CLASSES[2] == "car" and {5, 6, 7} <= set(VEHICLE_CLASSES)
+    d = MultiCameraTracker(FakeDetector(), CarTracker).step([frame("561")])["561"][0]
+    assert d.label == "car" and d.track_id == 3
+
+
 def test_crop_spool_by_role_and_size(tmp_path):
     spool = CropSpool(tmp_path, {"557": "side", "561": "cab", "556": "ignore"}, min_box_px=600)
     img = np.full((400, 900, 3), 128, np.uint8)

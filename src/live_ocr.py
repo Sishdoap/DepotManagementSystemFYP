@@ -29,6 +29,12 @@ batch, apart from:
 Whether these change the results is measured by replaying a recorded hour
 (scripts/run_live.py --replay) against the batch results.
 
+Reading starts while the truck is still assembling (`OcrService`,
+2026-11-20): crops are read ahead and cached, and the final job takes them
+from the cache. Frame selection (`plan_reads`) and per-crop reading are
+unchanged, so the final readings are the same as reading everything at the
+end; only the waiting time after the event is final shrinks.
+
 `TextReader` is the OCR seam: `PaddleTextReader` in production, a fake in
 tests.
 """
@@ -120,18 +126,36 @@ class EventReads:
     code_reads: dict[tuple[str, int], list[FrameRead]] = field(default_factory=dict)
     plate_reads: list[PlateRead] = field(default_factory=list)
     frames_read: int = 0
+    from_cache: int = 0          # of frames_read, read while the truck was still in view
+
+
+PLATE_MODES = ("ocr", "detector", "both")
 
 
 def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
-              codes: bool, plates: bool, rotations: Iterable[int] = ROTATIONS
+              codes: bool, plates: bool, rotations: Iterable[int] = ROTATIONS,
+              plate_detector=None, plate_mode: str = "ocr"
               ) -> tuple[list[FrameRead], list[PlateRead]]:
-    """Code readings (one per rotation) and plate candidates of one crop."""
+    """Code readings (one per rotation) and plate candidates of one crop.
+
+    Plates (`plate_mode`): "ocr" = text lines of the whole crop that look like
+    a plate and sit low on the truck (the baseline); "detector" = the plate
+    detector's boxes read one by one (src.plate_detector); "both" = the union.
+    """
     from PIL import Image
     from .iso6346_recovery import read_container_code
 
+    if plate_mode not in PLATE_MODES:
+        raise ValueError(f"plate_mode must be one of {PLATE_MODES}")
+    if plate_mode != "ocr" and plate_detector is None:
+        raise ValueError(f"plate_mode {plate_mode!r} needs a plate detector")
     frame_reads, plate_reads = [], []
-    boxes0 = reader.read(crop_rgb)
-    if plates:
+    boxes0 = reader.read(crop_rgb) if codes or plate_mode != "detector" else []
+    if plates and plate_mode != "ocr":
+        from .plate_detector import read_detected_plates
+        plate_reads = read_detected_plates(reader, plate_detector, crop_rgb, truck_box=crop.box,
+                                           origin=crop.origin, camera=crop.camera, frame=crop.frame)
+    if plates and plate_mode != "detector":
         x1, y1, x2, y2 = crop.box
         bw, bh = max(x2 - x1, 1e-6), max(y2 - y1, 1e-6)
         ox, oy = crop.origin
@@ -141,7 +165,9 @@ def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
             ys = [p[1] + oy for p in b.poly]
             frags.append(Fragment(b.text, b.conf, (min(xs) - x1) / bw, (min(ys) - y1) / bh,
                                   (max(xs) - x1) / bw, (max(ys) - y1) / bh))
-        plate_reads = plates_in_frame(frags, camera=crop.camera, frame=crop.frame)
+        have = {r.plate for r in plate_reads}
+        plate_reads += [r for r in plates_in_frame(frags, camera=crop.camera, frame=crop.frame)
+                        if r.plate not in have]
     if codes:
         pil = None
         for rot in rotations:
@@ -160,34 +186,178 @@ def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
     return frame_reads, plate_reads
 
 
-def read_event(reader: TextReader, crops: Iterable[SpooledCrop], roles: dict[str, str], *,
-               min_box_px: float = 600.0, max_frames_per_camera: Optional[int] = 60,
-               load=None) -> EventReads:
-    """Read every selected crop of one event.
-
-    `roles` maps camera -> role (config/cameras.yaml); `load(path)` returns
-    the RGB crop (default: read the JPEG with OpenCV).
-    """
-    load = load or _load_rgb
+def plan_reads(crops: Iterable[SpooledCrop], roles: dict[str, str], *, min_box_px: float = 600.0,
+               max_frames_per_camera: Optional[int] = 60, plate_cameras=None) -> list[SpooledCrop]:
+    """The crops `read_event` reads, in reading order (camera, then time)."""
     by_cam: dict[str, list[SpooledCrop]] = {}
     for c in crops:
         role = roles.get(c.camera, "ignore")
-        if c.longest_side >= min_box_px and (role in CODE_ROLES or role in PLATE_ROLES):
+        if c.longest_side >= min_box_px and (role in CODE_ROLES
+                                             or reads_plates(c.camera, roles, plate_cameras)):
             by_cam.setdefault(c.camera, []).append(c)
+    return [c for _, cs in sorted(by_cam.items()) for c in select_frames(cs, max_frames_per_camera)]
+
+
+def reads_plates(camera: str, roles: dict[str, str], plate_cameras=None) -> bool:
+    """Whether plates are read on `camera`: a plate role, and in `plate_cameras` when given."""
+    return roles.get(camera) in PLATE_ROLES and (plate_cameras is None or camera in plate_cameras)
+
+
+def read_one(reader: TextReader, crop: SpooledCrop, roles: dict[str, str], load=None,
+             plate_detector=None, plate_mode: str = "ocr", plate_cameras=None):
+    """(code reads, plate reads) of one planned crop; None if its file is gone."""
+    img = (load or _load_rgb)(crop.path)
+    if img is None:
+        return None
+    role = roles[crop.camera]
+    return read_crop(reader, img, crop, codes=role in CODE_ROLES,
+                     plates=reads_plates(crop.camera, roles, plate_cameras),
+                     plate_detector=plate_detector, plate_mode=plate_mode)
+
+
+def read_event(reader: TextReader, crops: Iterable[SpooledCrop], roles: dict[str, str], *,
+               min_box_px: float = 600.0, max_frames_per_camera: Optional[int] = 60,
+               load=None, cache: Optional["ReadCache"] = None,
+               plate_detector=None, plate_mode: str = "ocr", plate_cameras=None) -> EventReads:
+    """Read every selected crop of one event.
+
+    `roles` maps camera -> role (config/cameras.yaml); `load(path)` returns
+    the RGB crop (default: read the JPEG with OpenCV). Crops already in
+    `cache` (read while the truck was still in view) are not read again:
+    a crop's reading depends only on the crop and its camera's role, so the
+    result is the same as reading them now. `plate_cameras` (None = every
+    plate camera) limits plate reading to those cameras; codes are unchanged.
+    """
     out = EventReads()
-    for cam, cs in sorted(by_cam.items()):
-        role = roles[cam]
-        for c in select_frames(cs, max_frames_per_camera):
-            img = load(c.path)
-            if img is None:
+    for c in plan_reads(crops, roles, min_box_px=min_box_px,
+                        max_frames_per_camera=max_frames_per_camera, plate_cameras=plate_cameras):
+        got = cache.get(c.path) if cache is not None else None
+        if got is None:
+            got = read_one(reader, c, roles, load, plate_detector, plate_mode, plate_cameras)
+            if got is None:
                 continue
-            frs, prs = read_crop(reader, img, c, codes=role in CODE_ROLES,
-                                 plates=role in PLATE_ROLES)
-            if frs:
-                out.code_reads[(cam, c.frame)] = frs
-            out.plate_reads += prs
-            out.frames_read += 1
+        else:
+            out.from_cache += 1
+        frs, prs = got
+        if frs:
+            out.code_reads[(c.camera, c.frame)] = frs
+        out.plate_reads += prs
+        out.frames_read += 1
     return out
+
+
+class ReadCache:
+    """Readings of single crops by path, oldest dropped beyond `max_items`."""
+
+    def __init__(self, max_items: int = 5000):
+        from collections import OrderedDict
+        self.max_items = max_items
+        self._d: "OrderedDict[str, tuple]" = OrderedDict()
+
+    def get(self, path: str):
+        return self._d.get(path)
+
+    def put(self, path: str, value) -> None:
+        self._d[path] = value
+        self._d.move_to_end(path)
+        while len(self._d) > self.max_items:
+            self._d.popitem(last=False)
+
+    def drop(self, paths: Iterable[str]) -> None:
+        for p in paths:
+            self._d.pop(p, None)
+
+    def __contains__(self, path: str) -> bool:
+        return path in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+
+class OcrService:
+    """The OCR process's work loop, without the process (testable).
+
+    Two kinds of job arrive (src.live_pipeline): a **prefetch** of a truck
+    still in view (its crops so far) and the **final** job once the truck's
+    event is final. Final jobs always go first; between them the service
+    reads the crops a prefetch would select, one crop per `step`, so most
+    of a truck is read while it is still assembling and its final job only
+    reads what came after (live, the event is final ~47 s after the truck
+    leaves the last camera — the OCR used to start only then).
+
+    The final reading is `read_event` with the same selection rules; the
+    prefetch only fills the cache. A newer prefetch of the same truck
+    replaces the older plan (more crops can change which frames the budget
+    picks; crops read for the old plan stay cached and are used when still
+    picked).
+    """
+
+    def __init__(self, reader: TextReader, roles: dict[str, str], *,
+                 max_frames_per_camera: Optional[int] = 60, min_box_px: float = 600.0,
+                 load=None, cache: Optional[ReadCache] = None, plate_detector=None,
+                 plate_mode: str = "ocr", plate_cameras=None):
+        self.plate_cameras = frozenset(plate_cameras) if plate_cameras else None
+        self.plate_detector = plate_detector
+        self.plate_mode = plate_mode
+        self.reader = reader
+        self.roles = roles
+        self.max_frames_per_camera = max_frames_per_camera
+        self.min_box_px = min_box_px
+        self.load = load
+        self.cache = cache or ReadCache()
+        self.finals: list = []                         # OcrJob, oldest first
+        self.todo: dict[str, list[SpooledCrop]] = {}   # pass uid -> crops still to prefetch
+        self.prefetched = 0
+
+    def add_prefetch(self, pass_uid: str, crops: Sequence[SpooledCrop]) -> None:
+        plan = plan_reads(crops, self.roles, min_box_px=self.min_box_px,
+                          max_frames_per_camera=self.max_frames_per_camera,
+                          plate_cameras=self.plate_cameras)
+        todo = [c for c in plan if c.path not in self.cache]
+        self.todo.pop(pass_uid, None)
+        if todo:
+            self.todo[pass_uid] = todo                 # re-inserted: goes behind older trucks
+
+    def add_final(self, job) -> None:
+        self.todo.pop(job.pass_uid, None)
+        self.finals.append(job)
+
+    @property
+    def idle(self) -> bool:
+        return not self.finals and not self.todo
+
+    def step(self):
+        """Do one unit of work: a whole final job (returns (job, reads, error)) or one
+        prefetch crop (returns None)."""
+        if self.finals:
+            job = self.finals.pop(0)
+            try:
+                reads, err = read_event(self.reader, job.crops, self.roles,
+                                        min_box_px=self.min_box_px,
+                                        max_frames_per_camera=self.max_frames_per_camera,
+                                        load=self.load, cache=self.cache,
+                                        plate_detector=self.plate_detector,
+                                        plate_mode=self.plate_mode,
+                                        plate_cameras=self.plate_cameras), None
+            except Exception as e:                    # one bad event must not stop the pipeline
+                reads, err = EventReads(), f"{type(e).__name__}: {e}"
+            self.cache.drop(c.path for c in job.crops)
+            return job, reads, err
+        if self.todo:
+            uid = next(iter(self.todo))
+            crop = self.todo[uid].pop(0)
+            if not self.todo[uid]:
+                del self.todo[uid]
+            if crop.path not in self.cache:
+                try:
+                    got = read_one(self.reader, crop, self.roles, self.load,
+                                   self.plate_detector, self.plate_mode, self.plate_cameras)
+                except Exception:                     # a bad crop is read again (or not) when final
+                    got = None
+                if got is not None:
+                    self.cache.put(crop.path, got)
+                    self.prefetched += 1
+        return None
 
 
 def fuse_event(reads: EventReads, fuser=None) -> tuple[FusedRead, FusedPlate, FusedPlate]:

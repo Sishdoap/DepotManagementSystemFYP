@@ -76,3 +76,26 @@ def test_frame_makes_only_on_camera_561():
     assert frame_makes(m, "557", [det], [crop]) == {} and m.calls == 0
     got = frame_makes(m, "561", [det], [crop])
     assert list(got) == [(7, 20)] and got[(7, 20)].probs["scania"] == 0.9
+
+
+def test_frame_makes_marks_boxes_at_the_image_edge():
+    m = FakeMake()
+    inside = Detection(1.0, 20, "truck", 0.9, (500, 300, 3000, 2000), 7)
+    bottom = Detection(1.0, 21, "truck", 0.9, (500, 900, 3000, 2155), 8)   # reaches the bottom
+    crop = np.zeros((8, 8, 3), np.uint8)
+    got = frame_makes(m, "561", [inside, bottom], [crop, crop], frame_size=(3840, 2160))
+    assert not got[(7, 20)].at_edge and got[(8, 21)].at_edge
+    assert not any(f.at_edge for f in frame_makes(m, "561", [bottom], [crop]).values())  # size unknown
+
+
+def test_fuse_uses_front_frames_and_falls_back_to_all():
+    frames = [FrameMake("561", 0, probs(volvo=0.7, scania=0.3)),
+              FrameMake("561", 5, probs(make_not_visible=0.6, scania=0.4)),        # model: no grille
+              FrameMake("561", 10, probs(scania=1.0), at_edge=True),               # too close
+              FrameMake("561", 15, probs(scania=1.0), at_edge=True)]
+    got = fuse_make(frames, "container_carrier")
+    assert got.make == "volvo" and got.frames == 1 and got.total == 4 and got.front
+    assert got.best_frame == 0 and got.note.startswith("1 of 4 561 front frames")
+    none_front = fuse_make(frames[1:], "container_carrier")
+    assert none_front.make == "scania" and none_front.frames == 3 and not none_front.front
+    assert none_front.best_frame == 10 and "no front frame" in none_front.note

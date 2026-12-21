@@ -19,7 +19,10 @@ capacity class — first as "provisional" while the truck is in view, then
 
 PaddleOCR runs in its own process with the footage memory caps (detection
 side 1920 px, 6 GB GPU memory; see src/ocr.py); YOLO and the type
-classifier share one CUDA context in the main process.
+classifier share one CUDA context in the main process. The OCR process
+reads a truck's crops ahead while its event is still assembling and reads
+final events first (src.live_ocr.OcrService); --no-prefetch turns reading
+ahead off (same results, only later).
 
 With --replay <hour folder> the same pipeline runs over a finished hour
 as fast as the machine allows (demo fallback, and the check against the
@@ -85,27 +88,45 @@ from src.footage import find_recordings, load_camera_configs  # noqa: E402
 DONE = object()
 
 
-def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu):
-    """OCR process: read each final event's crops, send the reads back."""
+def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu,
+               plate_mode="ocr", plate_weights=None, plate_card=None, plate_cameras=None):
+    """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
+    event (OcrJob, always first), send the reads back (src.live_ocr.OcrService).
+    With plate_mode detector/both the plate detector runs here too."""
     import os
     # Ctrl-C / SIGTERM reach the whole process group; the main process ends
     # this one by sending None after the last job.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.path.insert(0, str(root_dir))
-    from src.live_ocr import EventReads, PaddleTextReader, read_event
+    from src.live_ocr import OcrService, PaddleTextReader
+    from src.live_pipeline import PrefetchJob
     reader = PaddleTextReader(use_gpu=use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
+    detector = None
+    if plate_mode != "ocr":
+        from src.plate_detector import UltralyticsPlateDetector
+        detector = UltralyticsPlateDetector(plate_weights, plate_card)
+    svc = OcrService(reader, roles, max_frames_per_camera=frames_per_camera,
+                     plate_detector=detector, plate_mode=plate_mode, plate_cameras=plate_cameras)
     results.put(("ready", None, None))
     while True:
-        job = jobs.get()
+        try:                                          # wait only when there is nothing to do
+            job = jobs.get() if svc.idle else jobs.get_nowait()
+        except queue.Empty:
+            job = False
         if job is None:
             break
+        if job is not False:
+            if isinstance(job, PrefetchJob):
+                svc.add_prefetch(job.pass_uid, job.crops)
+            else:
+                svc.add_final(job)
+            continue                                  # take everything queued before working
         t0 = time.time()
-        try:
-            reads = read_event(reader, job.crops, roles, max_frames_per_camera=frames_per_camera)
-            err = None
-        except Exception as e:                       # one bad event must not stop the pipeline
-            reads, err = EventReads(), f"{type(e).__name__}: {e}"
+        done = svc.step()
+        if done is None:
+            continue                                  # one crop read ahead
+        job, reads, err = done
         results.put((job.pass_uid, reads, err or f"{time.time() - t0:.0f} s"))
         for c in job.crops:
             try:
@@ -129,7 +150,8 @@ def decode(follower, q, stop):
         q.put(DONE)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The command line (also read by scripts/freeze_pipeline.py for the frozen defaults)."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=str(Path.home() / "depot_recordings"),
@@ -172,9 +194,23 @@ def main():
                         help="Truck make model (camera 561); skipped with a notice if missing.")
     parser.add_argument("--make-card", default="models/truck_make_card.json")
     parser.add_argument("--no-make", action="store_true", help="Do not predict truck make.")
+    parser.add_argument("--plate-mode", choices=("ocr", "detector", "both"), default="ocr",
+                        help="Plates from OCR text of the whole crop (baseline), from the trained "
+                             "plate detector, or both (src.live_ocr.read_crop).")
+    parser.add_argument("--plate-cameras", nargs="+", default=None,
+                        help="Read plates only on these cameras (default: every plate camera, "
+                             "roles cab/side/codes); container codes are not affected.")
+    parser.add_argument("--plate-weights", default="models/plate_detector.pt")
+    parser.add_argument("--plate-card", default="models/plate_detector_card.json")
+    parser.add_argument("--no-prefetch", action="store_true",
+                        help="Start OCR only once a truck's event is final (as before 2026-11-20).")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
 
     import cv2
     from src.dashboard_io import write_camera_preview, write_pass_thumbnail, write_status
@@ -232,10 +268,13 @@ def main():
     jobs, results = ctx.Queue(), ctx.Queue()
     ocr = ctx.Process(target=ocr_worker, daemon=True, args=(
         jobs, results, roles, args.frames_per_camera or None, args.det_max_side or None,
-        args.gpu_mem_mb or None, not args.cpu_ocr))
+        args.gpu_mem_mb or None, not args.cpu_ocr, args.plate_mode, args.plate_weights,
+        args.plate_card, args.plate_cameras))
     ocr.start()
     kind, _, _ = results.get()                        # wait for PaddleOCR before taking the GPU
     assert kind == "ready"
+    print(f"Plates: {args.plate_mode}" + (f" ({args.plate_weights})" if args.plate_mode != "ocr" else "")
+          + (f" on cameras {', '.join(args.plate_cameras)} only" if args.plate_cameras else ""), flush=True)
 
     tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf))
     classifier = UltralyticsVehicleTypeClassifier()
@@ -255,7 +294,8 @@ def main():
             write_pass_thumbnail(uid, crop.camera, img, live_dir=live_dir)
 
     recorder = PassRecorder(engine, jobs.put, source="replay" if replay else "live",
-                            thumbnail=save_thumbnail, make_model=make_model)
+                            thumbnail=save_thumbnail, make_model=make_model,
+                            prefetch=not args.no_prefetch)
 
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -304,7 +344,7 @@ def main():
                   f"{p.size_type or '-':5} {p.vehicle_type:17} {p.capacity_class:7} "
                   f"{p.make or '-':16} "
                   f"plates {'yes' if p.plate else '-'}/{'yes' if p.trailer_plate else '-'} "
-                  f"({reads.frames_read} frames, {info})", flush=True)
+                  f"({reads.frames_read} frames, {reads.from_cache} read ahead, {info})", flush=True)
             if not block:
                 continue
             return
@@ -349,7 +389,9 @@ def main():
                 pending_frames.pop(c, None)
             cameras = [c for c in cameras if c not in dead]
         if assembler is None and cameras and all(followers[c].reference for c in cameras):
-            assembler = LiveEventAssembler(configs, {c: followers[c].reference for c in cameras})
+            # only the cameras actually followed: a dropped camera has no reference recording
+            assembler = LiveEventAssembler({c: configs[c] for c in cameras},
+                                           {c: followers[c].reference for c in cameras})
         out = tracker.step(batch)
         for sf in batch:
             dets = out.get(sf.camera, [])
@@ -359,7 +401,9 @@ def main():
                 keep, crops = type_crops(sf.image, dets)
                 recorder.add_types(sf.camera, frame_types(classifier, sf.camera, keep, crops))
                 if make_model is not None:
-                    recorder.add_makes(sf.camera, frame_makes(make_model, sf.camera, keep, crops))
+                    recorder.add_makes(sf.camera, frame_makes(
+                        make_model, sf.camera, keep, crops,
+                        frame_size=(sf.image.shape[1], sf.image.shape[0])))
                 for d in dets:
                     c = spool.save(sf.camera, d, sf.image)
                     if c is not None:

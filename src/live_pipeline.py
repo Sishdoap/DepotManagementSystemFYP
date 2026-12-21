@@ -11,8 +11,15 @@ the database (src/db.py truck_passes):
   far), so a dashboard can show a truck while it is still in view. An
   event that was provisional and has disappeared (the assembler split or
   joined passes differently once more tracks ended) is deleted.
+- A provisional event is written as "provisional" while the truck is in
+  view and as "left" once it has left every camera (LiveUpdate.in_view),
+  so the dashboard can show its card before the event is final. Its crops
+  so far are submitted as a `PrefetchJob` whenever they change, so the OCR
+  process reads ahead (src.live_ocr.OcrService); the final readings are
+  unchanged.
 - *Final* events get a thumbnail per camera (`thumbnail(uid, crop)`,
-  the largest crop, for the dashboard's profile card) and are submitted
+  the largest crop; on 561 the frame the make was read from — `thumbnails`
+  — for the dashboard's profile card) and are submitted
   for OCR (`submit(job)`; in
   scripts/run_live.py a separate process with PaddleOCR). OCR is the slow
   step, so it runs off the main loop.
@@ -45,7 +52,7 @@ from .fusion import FusedRead, resolve_shared_codes
 from .live_events import LiveUpdate, event_id
 from .live_ocr import EventReads, SpooledCrop, fuse_event
 from .profiles import VehicleProfile, build_profile, refresh_codes
-from .truck_make import FrameMake, TruckMakeClassifier, fuse_make
+from .truck_make import MAKE_CAMERAS, FrameMake, FusedMake, TruckMakeClassifier, fuse_make
 from .vehicle_type import FrameType, fuse_vehicle_type
 
 
@@ -57,10 +64,18 @@ class OcrJob:
 
 
 @dataclass
+class PrefetchJob:
+    """A truck still assembling: its crops so far, to read ahead (src.live_ocr.OcrService)."""
+    pass_uid: str
+    crops: list[SpooledCrop]
+
+
+@dataclass
 class _Final:
     event: Event
     profile: VehicleProfile
     code: FusedRead = field(default_factory=lambda: FusedRead(None, "failed"))
+    make: Optional[FusedMake] = None
 
 
 class PassRecorder:
@@ -68,8 +83,10 @@ class PassRecorder:
                  share_window_s: float = 180.0, keep_s: float = 1800.0,
                  clock: Callable[[], float] = None,
                  thumbnail: Optional[Callable[[str, SpooledCrop], None]] = None,
-                 make_model: Optional[TruckMakeClassifier] = None):
+                 make_model: Optional[TruckMakeClassifier] = None, prefetch: bool = True):
         import time
+        self.prefetch = prefetch                      # submit PrefetchJobs for trucks still assembling
+        self.prefetched: dict[str, tuple] = {}        # pass_uid -> (crop paths, left) last update
         self.make_model = make_model                  # threshold + applicable types; None = no make
         self.makes: dict[tuple[str, int], dict[int, FrameMake]] = defaultdict(dict)
         self.engine = engine
@@ -108,8 +125,8 @@ class PassRecorder:
             frames += [ft for f, ft in by_frame.items() if f in kept]
         return fuse_vehicle_type(frames, per_camera=True)
 
-    def _make(self, e: Event, detections, vehicle_type: str) -> Optional[str]:
-        """Fused make of the event's kept 561 frames; None without a make model or for a light vehicle."""
+    def _make(self, e: Event, detections, vehicle_type: str) -> Optional[FusedMake]:
+        """Fused make of the event's kept 561 frames; None without a make model."""
         if self.make_model is None:
             return None
         frames = []
@@ -118,12 +135,15 @@ class PassRecorder:
             kept = {d.frame for d in detections.get((p.camera, p.track_id), [])}
             frames += [fm for f, fm in by_frame.items() if f in kept]
         return fuse_make(frames, vehicle_type, threshold=self.make_model.unknown_threshold,
-                         applies_to=self.make_model.applies_to_types).make
+                         applies_to=self.make_model.applies_to_types)
 
-    def _profile(self, uid: str, e: Event, detections):
+    def _profile(self, uid: str, e: Event, detections) -> tuple[VehicleProfile, Optional[FusedMake]]:
         vtype = self._vehicle_type(e, detections)
-        return build_profile(uid, e.entry_time, e.end, tuple(e.cameras), vtype=vtype,
-                             make=self._make(e, detections, vtype.vehicle_type))
+        fm = self._make(e, detections, vtype.vehicle_type)
+        p = build_profile(uid, e.entry_time, e.end, tuple(e.cameras), vtype=vtype,
+                          make=fm.make if fm else None)
+        _add_make_note(p, fm)
+        return p, fm
 
     def _crops(self, e: Event, detections) -> list[SpooledCrop]:
         out = []
@@ -145,38 +165,46 @@ class PassRecorder:
         self.written[profile.pass_uid] = state
 
     def on_update(self, up: LiveUpdate) -> None:
-        """Write provisional events, submit final ones for OCR."""
+        """Write provisional events (and send their crops so far for reading ahead),
+        submit final ones for OCR."""
         seen = set()
         for e in up.provisional:
             uid = event_id(e)
             seen.add(uid)
-            p = self._profile(uid, e, up.detections)
+            p, fm = self._profile(uid, e, up.detections)
             self.provisional[uid] = p
             self.provisional_events[uid] = e
-            self._write(p, "provisional", e)
+            left = uid not in up.in_view
+            self._write(p, "left" if left else "provisional", e)
+            crops = self._crops(e, up.detections)
+            paths = frozenset(c.path for c in crops)
+            prev = self.prefetched.get(uid)                  # (paths, left) at the last update
+            if crops and self.prefetch and (prev is None or prev[0] != paths):
+                self.submit(PrefetchJob(uid, crops))
+            if crops and left and self.thumbnail is not None and prev != (paths, True):
+                for c in thumbnails(crops, fm).values():     # the card shows once the truck has left
+                    self.thumbnail(uid, c)
+            self.prefetched[uid] = (paths, left)
         for e in up.finalized:
             uid = event_id(e)
             seen.add(uid)
             self.provisional.pop(uid, None)
             self.provisional_events.pop(uid, None)
+            self.prefetched.pop(uid, None)
             # Until OCR is back the pass is "reading", with its final passes and type.
-            p = self._profile(uid, e, up.detections)
-            self.finals[uid] = _Final(e, p)
+            p, fm = self._profile(uid, e, up.detections)
+            self.finals[uid] = _Final(e, p, make=fm)
             self._write(p, "reading", e)
             self.pending[uid] = e
             crops = self._crops(e, up.detections)
             if self.thumbnail is not None:
-                # the largest crop per camera, saved before OCR deletes the crops
-                best: dict[str, SpooledCrop] = {}
-                for c in crops:
-                    if c.camera not in best or c.longest_side > best[c.camera].longest_side:
-                        best[c.camera] = c
-                for c in best.values():
+                for c in thumbnails(crops, fm).values():   # saved before OCR deletes the crops
                     self.thumbnail(uid, c)
             self.submit(OcrJob(uid, crops))
         for uid in [u for u in self.provisional if u not in seen]:
             del self.provisional[uid]                 # re-assembled differently
             self.provisional_events.pop(uid, None)
+            self.prefetched.pop(uid, None)
             delete_pass(self.engine, uid)
             self.written.pop(uid, None)
 
@@ -191,6 +219,7 @@ class PassRecorder:
         f.profile = build_profile(pass_uid, e.entry_time, e.end, tuple(e.cameras), code=code,
                                   plate=plate, trailer=trailer,
                                   vtype=_FusedTypeView(vt_profile), make=vt_profile.make)
+        _add_make_note(f.profile, f.make)
         # one container, one truck: among recently finalised trucks
         window = timedelta(seconds=self.share_window_s)
         near = {u: x for u, x in self.finals.items()
@@ -255,6 +284,26 @@ class PassRecorder:
             del self.types[key]
             self.makes.pop(key, None)
         return out
+
+
+def thumbnails(crops: list[SpooledCrop], make: Optional[FusedMake] = None) -> dict[str, SpooledCrop]:
+    """The card's picture per camera: the largest crop, except on the make camera,
+    where it is the frame the make was read from best (a front view, not the
+    container passing close by) when that frame was saved."""
+    best: dict[str, SpooledCrop] = {}
+    for c in crops:
+        if c.camera not in best or c.longest_side > best[c.camera].longest_side:
+            best[c.camera] = c
+    if make is not None and make.best_frame is not None:
+        for c in crops:
+            if c.camera in MAKE_CAMERAS and c.frame == make.best_frame:
+                best[c.camera] = c
+    return best
+
+
+def _add_make_note(p: VehicleProfile, fm: Optional[FusedMake]) -> None:
+    if fm is not None and fm.make is not None and fm.note:
+        p.notes.append(f"make: {fm.note}")
 
 
 class _FusedTypeView:

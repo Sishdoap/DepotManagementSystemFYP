@@ -368,6 +368,83 @@ def fuse_event(reads: EventReads, fuser=None) -> tuple[FusedRead, FusedPlate, Fu
             fuse_plates(reads.plate_reads, TRAILER))
 
 
+def keep_job_crops(pass_uid: str, crops: Sequence[SpooledCrop], out_dir) -> "Path":
+    """Keep a final event's crops for reading again later; returns its folder.
+
+    The OCR process deletes a truck's crops once it is read, and the replay
+    stores only the fused result. For the test hours the per-frame reads
+    (single frame vs fused, the plate modes) are needed after the fact, so
+    `run_live.py --keep-crops DIR` calls this before the delete:
+    `DIR/<pass_uid>/<camera>/<file>` (hard link where possible, else a copy)
+    plus `crops.json`, the SpooledCrop list with the new paths
+    (`load_kept_crops`). Nothing the pipeline outputs changes.
+    """
+    import json
+    import os
+    import shutil
+    from dataclasses import asdict, replace
+    from pathlib import Path
+
+    folder = Path(out_dir) / pass_uid
+    kept = []
+    for c in crops:
+        dst = folder / c.camera / Path(c.path).name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists():
+            try:
+                os.link(c.path, dst)
+            except OSError:
+                try:
+                    shutil.copy2(c.path, dst)
+                except OSError:
+                    continue                          # crop already gone: skip it
+        kept.append(replace(c, path=str(dst)))
+    (folder / "crops.json").parent.mkdir(parents=True, exist_ok=True)
+    (folder / "crops.json").write_text(json.dumps([asdict(c) for c in kept]))
+    return folder
+
+
+def load_kept_crops(folder) -> list[SpooledCrop]:
+    """The crops `keep_job_crops` saved in `folder`."""
+    import json
+    from pathlib import Path
+
+    rows = json.loads((Path(folder) / "crops.json").read_text())
+    return [SpooledCrop(r["camera"], r["track_id"], r["frame"], r["t"], tuple(r["box"]),
+                        tuple(r["origin"]), r["path"]) for r in rows]
+
+
+def read_crop_all_modes(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
+                        codes: bool, plates: bool, plate_detector=None
+                        ) -> tuple[list[FrameRead], list[PlateRead], list[PlateRead]]:
+    """(code reads, OCR-mode plate reads, detector-mode plate reads) of one crop.
+
+    Two `read_crop` calls, one per plate mode, with the full-crop OCR done
+    only once. "both" mode is the union (`plates_for_mode`): plate fusion
+    counts frames per plate, so dropping a duplicate plate within a frame,
+    as `read_crop` does in "both" mode, does not change the vote.
+    """
+    frame_reads, ocr_plates = read_crop(reader, crop_rgb, crop, codes=codes, plates=plates,
+                                        plate_mode="ocr")
+    det_plates = []
+    if plates and plate_detector is not None:
+        _, det_plates = read_crop(reader, crop_rgb, crop, codes=False, plates=True,
+                                  plate_detector=plate_detector, plate_mode="detector")
+    return frame_reads, ocr_plates, det_plates
+
+
+def plates_for_mode(ocr_plates: Sequence[PlateRead], det_plates: Sequence[PlateRead],
+                    mode: str) -> list[PlateRead]:
+    """The plate reads a pipeline in `mode` would have (see `read_crop_all_modes`)."""
+    if mode == "ocr":
+        return list(ocr_plates)
+    if mode == "detector":
+        return list(det_plates)
+    if mode == "both":
+        return list(det_plates) + list(ocr_plates)
+    raise ValueError(f"mode must be one of {PLATE_MODES}")
+
+
 def _load_rgb(path: str):
     import cv2
     img = cv2.imread(path, cv2.IMREAD_COLOR)

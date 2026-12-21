@@ -354,3 +354,42 @@ class TestDatabaseIntegration:
         # gate-service starts. Should equal the number of trucks that made it
         # to a gate, which is >= n_completed and <= n_arrivals.
         assert len(rows) >= result.n_completed
+
+def _class_sim(*, seed=3, mix=None, factor=None, duration=3600, rate=1.0):
+    engine = make_engine("sqlite:///:memory:")
+    init_schema(engine)
+    config = SimulationConfig(duration_seconds=duration, arrival_rate_per_minute=rate, seed=seed,
+                              image_config=CLEAN, class_mix=mix, class_service_factor=factor)
+    return DepotSimulation(config=config, router=StrictFIFORouter(),
+                           ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(seed)), engine=engine,
+                           image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
+                           fast_mode=True)
+
+
+class TestCapacityClasses:
+    def test_mix_with_unit_factors_changes_nothing(self):
+        # classes draw from their own stream: arrivals and service draws stay the same
+        plain = _class_sim().run()
+        mixed = _class_sim(mix=(("heavy", 0.3), ("medium", 0.7))).run()
+        assert mixed.sojourn_times == plain.sojourn_times
+        assert mixed.n_arrivals == plain.n_arrivals
+
+    def test_classes_drawn_from_the_mix_and_scale_service(self):
+        sim = _class_sim(mix=(("heavy", 0.25), ("light", 0.75)),
+                         factor=(("heavy", 2.0), ("light", 0.5)), duration=4 * 3600)
+        seen = []
+        orig = sim._sample_service_time
+        sim._sample_service_time = lambda g, c="unknown": seen.append(c) or orig(g, c)
+        sim.run()
+        share = seen.count("heavy") / len(seen)
+        assert set(seen) == {"heavy", "light"} and 0.15 < share < 0.35
+        gc = sim.gate_configs["A"]
+        sim._rng_service = random.Random(0)
+        heavy = sim._sample_service_time("A", "heavy")
+        sim._rng_service = random.Random(0)
+        assert heavy == pytest.approx(2.0 * sim._sample_service_time("A", "other"))   # unlisted -> 1
+        assert gc.mean_service_seconds > 0
+
+    def test_bad_mix_rejected(self):
+        with pytest.raises(ValueError):
+            _class_sim(mix=(("heavy", -1.0), ("medium", 0.5)))

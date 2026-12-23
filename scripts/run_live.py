@@ -301,7 +301,9 @@ def main():
 
     recorder = PassRecorder(engine, jobs.put, source="replay" if replay else "live",
                             thumbnail=save_thumbnail, make_model=make_model,
-                            prefetch=not args.no_prefetch)
+                            prefetch=not args.no_prefetch,
+                            light_max_height={c: k.light_max_height_px for c, k in configs.items()
+                                              if k.light_max_height_px is not None})
 
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())

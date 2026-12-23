@@ -265,3 +265,14 @@ def test_no_make_without_model_or_for_light_vehicles(engine):
     rec2.on_update(LiveUpdate(provisional=[e2], detections=dets(e2)))
     row = {r["pass_uid"]: r for r in list_passes(engine)}[event_id(e2)]
     assert row["vehicle_type"] == "light_vehicle" and row["make"] is None
+
+
+@pytest.mark.parametrize("height, want", [(300, "light_vehicle"), (1000, "truck")])
+def test_side_view_height_decides_the_type(engine, height, want):
+    rec = PassRecorder(engine, [].append, clock=lambda: 1.0, light_max_height={"557": 700.0})
+    e = event(1, 0)
+    add_types(rec, e)                                    # the model says container carrier
+    d = {(p.camera, p.track_id): [Detection(f * 0.25, f, "car", 0.9, (0, 0, 1300, height), p.track_id)
+                                  for f in (0, 5, 10)] for p in e.passes}
+    rec.on_update(LiveUpdate(provisional=[e], detections=d))
+    assert list_passes(engine)[0]["vehicle_type"] == want

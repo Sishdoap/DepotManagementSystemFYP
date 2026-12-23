@@ -52,6 +52,15 @@ to the grouped probability, so a truck whose probability was split between
 truck classes is no longer "unknown". The price: a box truck or tanker is
 not told apart from a container truck.
 
+**Height decides when a side camera saw the vehicle** (`apply_height`,
+2026-12-23). The model does not recognise the depot's light vehicles (0 of 6
+labelled), but on 557/560 every vehicle drives past at the same distance, so
+the height of its box in pixels is a size measurement: cars and vans 351-527
+px, trucks >= 950 px. One truck of about 60 fell below the limit (only its
+empty chassis was tracked); src.profiles puts such a truck right when a
+trailer plate or a checked container code was read. Without a side view the
+model's answer stands.
+
 The label sheet (scripts/make_label_sheet.py) uses its own words for the
 types; LABEL_TO_CLASS maps them.
 """
@@ -230,6 +239,26 @@ def truck_or_light(fused: FusedType, *, min_conf: float = 0.6) -> FusedType:
     top, conf = (LIGHT_VEHICLE, light) if light > truck else (TRUCK, truck)
     return FusedType(top if conf >= min_conf else UNKNOWN, conf, top, fused.frames,
                      fused.cameras, fused.mean)
+
+
+def vehicle_height(boxes: Iterable[tuple], nth: int = 3) -> Optional[float]:
+    """Height (px) of a tracked vehicle: its `nth` tallest box, so a stray box does not count."""
+    heights = sorted((b[3] - b[1] for b in boxes), reverse=True)
+    return heights[min(nth, len(heights)) - 1] if heights else None
+
+
+def apply_height(fused: FusedType, height: Optional[float], light_max_height: float) -> FusedType:
+    """Decide truck / light_vehicle by side-view height; unchanged without a side view.
+
+    `conf` becomes the model's own probability for the decided type: it can
+    be low, which shows that height and model disagree.
+    """
+    if height is None:
+        return fused
+    light = fused.mean.get(LIGHT_VEHICLE, 0.0)
+    kind = LIGHT_VEHICLE if height < light_max_height else TRUCK
+    conf = 0.0 if not fused.mean else light if kind == LIGHT_VEHICLE else 1.0 - light
+    return FusedType(kind, conf, kind, fused.frames, fused.cameras, fused.mean)
 
 
 def single_frame_type(frames: Iterable[FrameType], camera: Optional[str] = None,

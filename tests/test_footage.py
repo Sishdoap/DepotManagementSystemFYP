@@ -292,3 +292,9 @@ class TestTracksCsv:
         d = tracks["558"][0]
         assert (d.track_id, d.t, d.frame, d.label, d.box) == (7, 1.25, 25, "truck", (10, 20, 110, 220))
         assert set(tracks) == {"558", "561"}
+
+
+def test_cameras_yaml_sets_movement_and_height_rules():
+    cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")
+    assert {c for c, k in cfg.items() if k.moved_px == 120} == {"557", "558", "559", "560", "561"}
+    assert {c: k.light_max_height_px for c, k in cfg.items() if k.light_max_height_px} == {"557": 700, "560": 700}

@@ -53,8 +53,8 @@ from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional
 
 from .footage import (
-    CAMERA_ROLES, CameraConfig, Detection, RecordingInfo, group_by_track, pass_rejections,
-    wall_clock,
+    CAMERA_ROLES, CameraConfig, Detection, RecordingInfo, entry_progress, group_by_track,
+    pass_rejections, wall_clock,
 )
 
 
@@ -199,6 +199,35 @@ def camera_chain(configs: Mapping[str, CameraConfig]) -> list[str]:
                   key=lambda c: CAMERA_ROLES.index(configs[c].role))
 
 
+def drop_unmoved(events: Iterable[Event], configs: Mapping[str, CameraConfig],
+                 detections: Mapping[tuple[str, int], list[Detection]]
+                 ) -> tuple[list[Event], list[Event]]:
+    """(events of vehicles that drove through, events of vehicles that only stood there).
+
+    A truck standing in the entry lane is re-tracked under a new id every
+    few seconds, and every new track used to open an event: on 16 Nov one
+    truck gave 56 of the 111 test passes. Each fragment is too short for the
+    per-track `stationary_s` rule, so the check is made on the event: at
+    least one of its passes must advance `moved_px` in the entry direction.
+    One is enough, because a truck may stand in view of one camera while
+    another sees it drive on. An event with a pass on a camera without
+    `moved_px` is kept (no evidence either way).
+
+    All 78 vehicles checked on 12 Aug and 13, 16 and 17 Nov (development data)
+    advance at least 214 px on some camera, so the limit is 120 px. How much
+    a standing truck's fragments jitter is still to be measured on the 16 Nov
+    hours. The rule does not catch outbound vehicles that move.
+    """
+    kept, unmoved = [], []
+    for e in events:
+        def moved(p: CameraPass) -> bool:
+            c = configs[p.camera]
+            return (c.moved_px is None or c.direction is None
+                    or entry_progress(detections[(p.camera, p.track_id)], c) >= c.moved_px)
+        (kept if any(moved(p) for p in e.passes) else unmoved).append(e)
+    return kept, unmoved
+
+
 @dataclass
 class ExtractedEvents:
     """Everything scripts need from one extraction run."""
@@ -249,4 +278,10 @@ def extract_events(
                          "start": f"{p.start:%H:%M:%S}", "end": f"{p.end:%H:%M:%S}",
                          "frames": len(detections.pop((p.camera, p.track_id))),
                          "reason": "matches no event (this camera cannot open events)"})
+    events, unmoved = drop_unmoved(events, configs, detections)
+    for p in (p for e in unmoved for p in e.passes):
+        rejected.append({"camera": p.camera, "track_id": p.track_id,
+                         "start": f"{p.start:%H:%M:%S}", "end": f"{p.end:%H:%M:%S}",
+                         "frames": len(detections.pop((p.camera, p.track_id))),
+                         "reason": "no camera saw the vehicle move in the entry direction"})
     return ExtractedEvents(chain, events, detections, rejected)

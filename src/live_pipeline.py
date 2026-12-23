@@ -53,7 +53,9 @@ from .live_events import LiveUpdate, event_id
 from .live_ocr import EventReads, SpooledCrop, fuse_event
 from .profiles import VehicleProfile, build_profile, refresh_codes
 from .truck_make import MAKE_CAMERAS, FrameMake, FusedMake, TruckMakeClassifier, fuse_make
-from .vehicle_type import FrameType, fuse_vehicle_type, truck_or_light
+from .vehicle_type import (
+    FrameType, apply_height, fuse_vehicle_type, truck_or_light, vehicle_height,
+)
 
 
 @dataclass
@@ -83,8 +85,10 @@ class PassRecorder:
                  share_window_s: float = 180.0, keep_s: float = 1800.0,
                  clock: Callable[[], float] = None,
                  thumbnail: Optional[Callable[[str, SpooledCrop], None]] = None,
-                 make_model: Optional[TruckMakeClassifier] = None, prefetch: bool = True):
+                 make_model: Optional[TruckMakeClassifier] = None, prefetch: bool = True,
+                 light_max_height: Optional[dict[str, float]] = None):
         import time
+        self.light_max_height = dict(light_max_height or {})   # side camera -> px (CameraConfig)
         self.prefetch = prefetch                      # submit PrefetchJobs for trucks still assembling
         self.prefetched: dict[str, tuple] = {}        # pass_uid -> (crop paths, left) last update
         self.make_model = make_model                  # threshold + applicable types; None = no make
@@ -123,7 +127,15 @@ class PassRecorder:
             by_frame = self.types.get((p.camera, p.track_id), {})
             kept = {d.frame for d in detections.get((p.camera, p.track_id), [])}
             frames += [ft for f, ft in by_frame.items() if f in kept]
-        return truck_or_light(fuse_vehicle_type(frames, per_camera=True))
+        fused = truck_or_light(fuse_vehicle_type(frames, per_camera=True))
+        # Height relative to each side camera's limit; the camera that saw the vehicle tallest decides.
+        ratios = []
+        for cam, limit in self.light_max_height.items():
+            h = vehicle_height([d.box for p in e.passes if p.camera == cam
+                                for d in detections.get((p.camera, p.track_id), [])])
+            if h is not None:
+                ratios.append(h / limit)
+        return apply_height(fused, max(ratios, default=None), 1.0)
 
     def _make(self, e: Event, detections, vehicle_type: str) -> Optional[FusedMake]:
         """Fused make of the event's kept 561 frames; None without a make model."""

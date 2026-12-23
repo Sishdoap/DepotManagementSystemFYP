@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Iterable, Optional
 
 
@@ -153,6 +154,18 @@ def group_by_track(detections: Iterable[Detection]) -> list[TruckPass]:
         if det.track_id is not None:
             by_id.setdefault(det.track_id, TruckPass()).detections.append(det)
     return sorted(by_id.values(), key=lambda p: p.start)
+
+
+def entry_progress(detections: list[Detection], config: "CameraConfig", ends: int = 3) -> float:
+    """Pixels the box centre advances in the entry direction (negative = the other way).
+
+    Median of the first and of the last `ends` boxes, so one jumping box at
+    either end of the track is not taken for movement.
+    """
+    axis, sign = DIRECTIONS[config.direction]
+    pos = [d.center[axis] for d in detections]
+    k = min(ends, max(1, len(pos) // 2))
+    return sign * (median(pos[-k:]) - median(pos[:k]))
 
 
 def pass_rejections(
@@ -300,6 +313,14 @@ class CameraConfig:
                    a track lasting at least `stationary_s` seconds whose
                    centre moves less than `stationary_px` is a parked
                    vehicle (None = no check).
+    moved_px       how far a pass on this camera must advance in the entry
+                   direction to show that the vehicle drove through (None =
+                   this camera gives no evidence). Used per event, not per
+                   pass: see src.events.drop_unmoved.
+    light_max_height_px
+                   on a side view, a vehicle whose box never gets this tall
+                   is a light vehicle, not a truck (None = no check); see
+                   src.vehicle_type.apply_height.
     anchor         "start" or "end": which end of a pass is compared with
                    the head camera when events are assembled. Side cameras
                    see a truck while it waits at the edge of the frame,
@@ -327,6 +348,8 @@ class CameraConfig:
     min_bottom_px: Optional[float] = None
     stationary_s: Optional[float] = None
     stationary_px: float = 300.0
+    moved_px: Optional[float] = None
+    light_max_height_px: Optional[float] = None
     anchor: str = "start"
     merge_gap_s: Optional[float] = None
     opens_events: bool = True
@@ -392,6 +415,9 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
             stationary_s=(float(spec["stationary_s"]) if spec.get("stationary_s") is not None
                           else None),
             stationary_px=float(spec.get("stationary_px", 300)),
+            moved_px=(float(spec["moved_px"]) if spec.get("moved_px") is not None else None),
+            light_max_height_px=(float(spec["light_max_height_px"])
+                                 if spec.get("light_max_height_px") is not None else None),
             anchor=anchor,
             merge_gap_s=(float(spec["merge_gap_s"]) if spec.get("merge_gap_s") is not None
                          else None),

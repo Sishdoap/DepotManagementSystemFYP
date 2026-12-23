@@ -48,7 +48,7 @@ from typing import Optional
 
 from .fusion import FusedRead
 from .plates import FusedPlate
-from .vehicle_type import TRUCK, UNKNOWN, FusedType
+from .vehicle_type import LIGHT_VEHICLE, TRUCK, UNKNOWN, FusedType
 
 LIGHT = "light"
 MEDIUM = "medium"
@@ -119,15 +119,22 @@ def build_profile(pass_uid: str, entry_time: datetime, end_time: datetime,
     if trailer is not None and trailer.note:
         notes.append(f"trailer plate: {trailer.note}")
     codes = tuple(code.codes)
+    # Only a truck has a trailer plate or a container with a valid check digit. An
+    # inferred code is not enough: one was "read" on a car (17 Nov, development data).
+    vehicle_type = vtype.vehicle_type
+    if vehicle_type == LIGHT_VEHICLE and ((trailer is not None and trailer.plate)
+                                          or (codes and code.status in ("verified", "recovered"))):
+        vehicle_type = TRUCK
+        notes.append("type: truck, a trailer plate or container code was read")
     return VehicleProfile(
         pass_uid=pass_uid, entry_time=entry_time, end_time=end_time, cameras=tuple(cameras),
         codes=codes, code_status=code.status, code_support=code.support,
-        size_type=code.size_type, vehicle_type=vtype.vehicle_type,
+        size_type=code.size_type, vehicle_type=vehicle_type,
         vehicle_type_conf=round(float(vtype.conf), 3),
         plate=plate.plate if plate else None, plate_support=plate.support if plate else 0,
         trailer_plate=trailer.plate if trailer else None,
         trailer_plate_support=trailer.support if trailer else 0,
-        make=make, capacity_class=capacity_class(vtype.vehicle_type, codes, code.size_type),
+        make=make, capacity_class=capacity_class(vehicle_type, codes, code.size_type),
         notes=notes,
     )
 

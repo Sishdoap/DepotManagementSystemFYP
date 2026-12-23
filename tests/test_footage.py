@@ -13,6 +13,7 @@ if str(root_dir) not in sys.path:
 import pytest
 
 from src.footage import (
+    in_entry_lane_now,
     CameraConfig, Detection, RecordingInfo, find_recordings, group_by_track, group_into_passes,
     keep_entry_lane_passes, load_camera_configs, load_tracks_csv, parse_overlay_time,
     parse_recording_name, pass_rejections, point_in_polygon, wall_clock,
@@ -298,3 +299,15 @@ def test_cameras_yaml_sets_movement_and_height_rules():
     cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")
     assert {c for c, k in cfg.items() if k.moved_px == 120} == {"557", "558", "559", "560", "561"}
     assert {c: k.light_max_height_px for c, k in cfg.items() if k.light_max_height_px} == {"557": 700, "560": 700}
+
+
+@pytest.mark.parametrize("camera, box, shown", [
+    ("557", (1000, 100, 3000, 1400), True),       # truck in the near lane
+    ("557", (2000, 700, 2300, 900), False),       # car parked behind the lane
+    ("557", (1000, 300, 2300, 1040), False),      # big, but beyond the barrier
+    ("561", (2000, 300, 2800, 1100), True),
+    ("561", (4300, 500, 5100, 1300), False),      # camera bracket, right of the lane
+])
+def test_preview_boxes_only_vehicles_in_the_entry_lane(camera, box, shown):
+    cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")[camera]
+    assert in_entry_lane_now(Detection(0.0, 0, "car", 0.9, box, 1), cfg) is shown

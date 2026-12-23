@@ -156,6 +156,17 @@ def group_by_track(detections: Iterable[Detection]) -> list[TruckPass]:
     return sorted(by_id.values(), key=lambda p: p.start)
 
 
+def in_entry_lane_now(det: Detection, config: "CameraConfig") -> bool:
+    """Is this one box a vehicle in the entry lane, near and big enough to be counted?
+
+    The lane, size and nearness limits of `pass_rejections` for a single
+    frame, used to choose the boxes drawn on the camera previews: without it
+    every parked car behind the lane is boxed. Display only.
+    """
+    return (config.in_lane(det) and det.longest_side >= config.min_box_px
+            and (config.min_bottom_px is None or det.box[3] >= config.min_bottom_px))
+
+
 def entry_progress(detections: list[Detection], config: "CameraConfig", ends: int = 3) -> float:
     """Pixels the box centre advances in the entry direction (negative = the other way).
 

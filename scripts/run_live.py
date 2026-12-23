@@ -83,7 +83,7 @@ root_dir = current_dir.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src.footage import find_recordings, load_camera_configs  # noqa: E402
+from src.footage import find_recordings, in_entry_lane_now, load_camera_configs  # noqa: E402
 
 DONE = object()
 
@@ -420,7 +420,8 @@ def main():
                 next_preview[sf.camera] = time.time() + args.preview_every_s
                 wall = assembler.wall(sf.camera, sf.t) if assembler else None
                 write_camera_preview(sf.camera, sf.image,
-                                     [(*d.box, f"#{d.track_id}") for d in dets],
+                                     [(*d.box, f"#{d.track_id}") for d in dets
+                                      if in_entry_lane_now(d, configs[sf.camera])],
                                      live_dir=live_dir,
                                      label=f"{sf.camera}  {wall:%H:%M:%S}" if wall else sf.camera)
             if assembler is None:

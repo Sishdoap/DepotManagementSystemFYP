@@ -16,7 +16,8 @@ if str(root_dir) not in sys.path:
 
 from src.vehicle_type import (
     CLASSES, UNKNOWN, FrameType, UltralyticsVehicleTypeClassifier, fuse_vehicle_type,
-    label_to_class, load_frame_types, sha256_of, single_frame_type,
+    label_to_class, load_frame_types, reported_class, sha256_of, single_frame_type,
+    truck_or_light,
 )
 
 
@@ -28,6 +29,33 @@ def probs(**kw):
 
 def ft(camera, frame, box_px=1000, **kw):
     return FrameType(camera, frame, probs(**kw), box_px)
+
+
+class TestTruckOrLight:
+    def test_split_truck_classes_add_up_to_truck(self):
+        five = fuse_vehicle_type([ft("561", 0, container_carrier=0.4, box_truck=0.3, other=0.2,
+                                     light_vehicle=0.1)])
+        assert five.vehicle_type == UNKNOWN
+        two = truck_or_light(five)
+        assert two.vehicle_type == "truck" and two.conf == pytest.approx(0.9)
+        assert two.mean == five.mean and two.frames == 1 and two.cameras == ("561",)
+
+    def test_light_vehicle_stays_light(self):
+        two = truck_or_light(fuse_vehicle_type([ft("557", 0, light_vehicle=0.8, other=0.2)]))
+        assert two.vehicle_type == "light_vehicle" and two.conf == pytest.approx(0.8)
+
+    def test_close_call_and_no_frames_are_unknown(self):
+        two = truck_or_light(fuse_vehicle_type([ft("557", 0, light_vehicle=0.55, tanker=0.45)]))
+        assert two.vehicle_type == UNKNOWN and two.top == "light_vehicle"
+        assert truck_or_light(fuse_vehicle_type([])).vehicle_type == UNKNOWN
+
+    def test_reported_class_of_old_labels(self):
+        for name in ("container_carrier", "container_truck", "tanker", "box_lorry", "other", "truck"):
+            assert reported_class(name) == "truck"
+        assert reported_class("Light_Vehicle") == "light_vehicle"
+        assert reported_class("unknown") == UNKNOWN and reported_class(None) == ""
+        with pytest.raises(ValueError):
+            reported_class("bicycle")
 
 
 class TestLabels:

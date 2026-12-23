@@ -53,7 +53,7 @@ from .live_events import LiveUpdate, event_id
 from .live_ocr import EventReads, SpooledCrop, fuse_event
 from .profiles import VehicleProfile, build_profile, refresh_codes
 from .truck_make import MAKE_CAMERAS, FrameMake, FusedMake, TruckMakeClassifier, fuse_make
-from .vehicle_type import FrameType, fuse_vehicle_type
+from .vehicle_type import FrameType, fuse_vehicle_type, truck_or_light
 
 
 @dataclass
@@ -123,7 +123,7 @@ class PassRecorder:
             by_frame = self.types.get((p.camera, p.track_id), {})
             kept = {d.frame for d in detections.get((p.camera, p.track_id), [])}
             frames += [ft for f, ft in by_frame.items() if f in kept]
-        return fuse_vehicle_type(frames, per_camera=True)
+        return truck_or_light(fuse_vehicle_type(frames, per_camera=True))
 
     def _make(self, e: Event, detections, vehicle_type: str) -> Optional[FusedMake]:
         """Fused make of the event's kept 561 frames; None without a make model."""

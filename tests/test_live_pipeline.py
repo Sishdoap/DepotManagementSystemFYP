@@ -73,7 +73,7 @@ def test_provisional_then_final(engine):
     rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
     rows = list_passes(engine)
     assert len(rows) == 1 and rows[0]["status"] == "provisional"
-    assert rows[0]["vehicle_type"] == "container_carrier" and rows[0]["codes"] == ()
+    assert rows[0]["vehicle_type"] == "truck" and rows[0]["codes"] == ()
     # crops so far go out for reading ahead, not as the final job
     assert [type(j).__name__ for j in jobs] == ["PrefetchJob"]
     assert [c.frame for c in jobs[0].crops] == [5]

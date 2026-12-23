@@ -37,6 +37,21 @@ Design decisions, mostly from the hand-off notes:
 - The weights file is checked against the card's sha256 on load, so a
   stale copy cannot be evaluated by mistake.
 
+**What the system reports: truck or light vehicle** (user decision,
+2026-12-23). The collaborator's part of the depot handles container trucks
+only, and the footage holds almost no box trucks or tankers, so the five
+model classes cannot be told apart reliably or tested here. The model is
+unchanged; `truck_or_light` groups the fused probabilities instead:
+
+    truck          container_carrier + tanker + box_truck + other
+    light_vehicle  light_vehicle
+
+"other" counts as a truck because on this footage it is mostly a cab seen
+head-on on camera 561 (12 Aug, development data). The 0.6 threshold applies
+to the grouped probability, so a truck whose probability was split between
+truck classes is no longer "unknown". The price: a box truck or tanker is
+not told apart from a container truck.
+
 The label sheet (scripts/make_label_sheet.py) uses its own words for the
 types; LABEL_TO_CLASS maps them.
 """
@@ -55,6 +70,9 @@ import numpy as np
 
 CLASSES = ("container_carrier", "tanker", "box_truck", "light_vehicle", "other")
 UNKNOWN = "unknown"
+TRUCK = "truck"
+LIGHT_VEHICLE = "light_vehicle"
+REPORTED_CLASSES = (TRUCK, LIGHT_VEHICLE)
 LABEL_TO_CLASS = {
     "container_truck": "container_carrier",
     "container_carrier": "container_carrier",
@@ -69,6 +87,20 @@ LABEL_TO_CLASS = {
 def label_to_class(label: str) -> Optional[str]:
     """Label sheet vehicle_type -> classifier class, None if blank/unknown."""
     return LABEL_TO_CLASS.get((label or "").strip().lower())
+
+
+def reported_class(name: str) -> str:
+    """Any model class, sheet word or reported class -> truck / light_vehicle.
+
+    Blank stays blank and "unknown" stays unknown, so old five-class labels
+    and predictions can be scored on the two reported classes.
+    """
+    name = (name or "").strip().lower()
+    if name in ("", UNKNOWN) or name in REPORTED_CLASSES:
+        return name
+    if name not in LABEL_TO_CLASS:
+        raise ValueError(f"unknown vehicle type {name!r}")
+    return LIGHT_VEHICLE if LABEL_TO_CLASS[name] == LIGHT_VEHICLE else TRUCK
 
 
 class VehicleTypeClassifier(ABC):
@@ -184,6 +216,20 @@ def fuse_vehicle_type(frames: Iterable[FrameType], *, min_conf: float = 0.6,
     top = max(CLASSES, key=mean.get)
     return FusedType(top if mean[top] >= min_conf else UNKNOWN, mean[top], top, len(frames),
                      tuple(sorted({f.camera for f in frames})), mean)
+
+
+def truck_or_light(fused: FusedType, *, min_conf: float = 0.6) -> FusedType:
+    """Group a five-class fused result into truck / light_vehicle; UNKNOWN below `min_conf`.
+
+    `mean` keeps the five-class averages, so the detail is not lost.
+    """
+    if not fused.frames:
+        return FusedType(UNKNOWN)
+    light = fused.mean.get(LIGHT_VEHICLE, 0.0)
+    truck = sum(p for c, p in fused.mean.items() if c != LIGHT_VEHICLE)
+    top, conf = (LIGHT_VEHICLE, light) if light > truck else (TRUCK, truck)
+    return FusedType(top if conf >= min_conf else UNKNOWN, conf, top, fused.frames,
+                     fused.cameras, fused.mean)
 
 
 def single_frame_type(frames: Iterable[FrameType], camera: Optional[str] = None,

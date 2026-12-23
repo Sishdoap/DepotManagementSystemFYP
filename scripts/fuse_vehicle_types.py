@@ -37,7 +37,8 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src.vehicle_type import (
-    CLASSES, UNKNOWN, fuse_vehicle_type, label_to_class, load_frame_types, single_frame_type,
+    CLASSES, UNKNOWN, fuse_vehicle_type, label_to_class, load_frame_types, reported_class,
+    single_frame_type, truck_or_light,
 )
 
 CAMERA_ORDER = ("561", "557", "560", "558", "559")
@@ -98,6 +99,16 @@ def main():
     lines += ["", "\\* Chosen after seeing the frame-weighted results on this footage (a truck "
               "waiting under 560 outvoted the other cameras), so it is tuned on the test set: "
               "optimistic, to be confirmed on new footage."]
+
+    # What the live pipeline reports: cameras weighted equally, classes grouped.
+    two = {e: truck_or_light(fuse_vehicle_type(frames.get(e, []), min_conf=args.min_conf, per_camera=True),
+                             min_conf=args.min_conf) for e in labelled}
+    lines += ["", "## Truck or light vehicle (as reported by the pipeline)", "",
+              "| Event | Label | Predicted | Prob |", "|---|---|---|---|"]
+    for e in labelled:
+        want = reported_class(truth[e])
+        lines.append(f"| {e} | {want} | {two[e].vehicle_type}"
+                     f"{'' if two[e].vehicle_type == want else ' ✗'} | {two[e].conf:.2f} |")
 
     lines += ["", "## Per truck, all cameras fused", "",
               "| Event | Label | Predicted | Mean prob | Top class | Frames | Cameras |",

@@ -28,6 +28,10 @@ the load, not the paperwork:
     container carrier, container but size unread   -> unknown
     other / unknown type, no container read        -> unknown
 
+Since 2026-12-23 the pipeline reports only "truck" or "light_vehicle"
+(src.vehicle_type.truck_or_light). "truck" follows the container carrier
+rows; the box truck, tanker and other rows remain for older records.
+
 A read container code means the vehicle carries a container whatever the
 classifier said, so an "unknown" or "other" vehicle with a code is
 treated as a container carrier (the classifier is the weaker evidence).
@@ -44,7 +48,7 @@ from typing import Optional
 
 from .fusion import FusedRead
 from .plates import FusedPlate
-from .vehicle_type import UNKNOWN, FusedType
+from .vehicle_type import TRUCK, UNKNOWN, FusedType
 
 LIGHT = "light"
 MEDIUM = "medium"
@@ -63,7 +67,7 @@ def capacity_class(vehicle_type: str, codes: tuple[str, ...], size_type: Optiona
         return MEDIUM
     if vehicle_type == "tanker":
         return HEAVY
-    if vehicle_type == "container_carrier":
+    if vehicle_type in ("container_carrier", TRUCK):
         if not codes:
             return MEDIUM
         if len(codes) > 1:

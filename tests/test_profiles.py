@@ -24,6 +24,8 @@ T0 = datetime(2026, 11, 13, 11, 39, 2)
     ("light_vehicle", (), None, LIGHT),
     ("box_truck", (), None, MEDIUM),
     ("tanker", (), None, HEAVY),
+    ("truck", (), None, MEDIUM),                       # reported class, as container carrier
+    ("truck", (A,), "45G1", HEAVY),
     ("container_carrier", (), None, MEDIUM),           # bobtail / empty chassis
     ("container_carrier", (A,), "22G1", MEDIUM),
     ("container_carrier", (A,), "45G1", HEAVY),

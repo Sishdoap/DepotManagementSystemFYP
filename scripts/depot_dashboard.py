@@ -106,7 +106,7 @@ def live_view():
     hour = [p for p in passes if p["status"] == "final" and p["entry_time"] >= ref - 3600]
     in_view = [p for p in passes if p["status"] == "provisional"]
     being_read = [p for p in passes if p["status"] in ("left", "reading")]
-    carriers = [p for p in hour if p["vehicle_type"] == "container_carrier" or p["codes"]]
+    carriers = [p for p in hour if p["vehicle_type"] in ("truck", "container_carrier") or p["codes"]]
     with_code = [p for p in carriers if p["codes"]]
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Trucks in view / being read", f"{len(in_view)} / {len(being_read)}")

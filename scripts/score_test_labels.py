@@ -49,6 +49,7 @@ from src.label_scoring import (
     code_char_accuracies, code_outcome, codes_at_level, is_yes, pass_category,
     plate_outcome, prefill_share,
 )
+from src.vehicle_type import reported_class  # noqa: E402
 
 
 def pct(num, den):
@@ -176,6 +177,10 @@ def main():
     for r in scored_rows:
         vt.add(r["vehicle_type"].strip(), r["pred_vehicle_type"].strip())
     md += ["## FR3 — vehicle type (real passes)", ""] + type_lines("Vehicle type", vt) + [""]
+    two = TypeTally()
+    for r in scored_rows:
+        two.add(reported_class(r["vehicle_type"]), reported_class(r["pred_vehicle_type"]))
+    md += type_lines("Truck or light vehicle (same rows, classes grouped)", two) + [""]
 
     # ---- FR4 ----
     plate, trailer = OutcomeTally(), OutcomeTally()

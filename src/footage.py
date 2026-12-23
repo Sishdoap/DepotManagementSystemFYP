@@ -21,11 +21,13 @@ itself lives in scripts/scan_trucks.py.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Iterable, Optional
+
+from .frame_rate import rate_of, scaled_count
 
 
 _VLC_NAME_RE = re.compile(
@@ -171,8 +173,10 @@ def entry_progress(detections: list[Detection], config: "CameraConfig", ends: in
     """Pixels the box centre advances in the entry direction (negative = the other way).
 
     Median of the first and of the last `ends` boxes, so one jumping box at
-    either end of the track is not taken for movement.
+    either end of the track is not taken for movement. On a faster camera
+    (`config.rate`) more boxes are used, covering the same time.
     """
+    ends = scaled_count(ends, config.rate)
     axis, sign = DIRECTIONS[config.direction]
     pos = [d.center[axis] for d in detections]
     k = min(ends, max(1, len(pos) // 2))
@@ -342,6 +346,8 @@ class CameraConfig:
     opens_events   False if an unmatched pass on this camera must be
                    dropped rather than open an event of its own (side
                    cameras).
+    rate           how much faster than 4 fps the camera is sampled; set by
+                   `at_frame_rate`, not in cameras.yaml.
     clock_offsets  seconds added to the filename start time so that video
                    time matches the clock burned into the frame, as a step
                    function: ((from video second, offset), ...), sorted.
@@ -365,6 +371,7 @@ class CameraConfig:
     merge_gap_s: Optional[float] = None
     opens_events: bool = True
     clock_offsets: tuple[tuple[float, float], ...] = ((0.0, 0.0),)
+    rate: float = 1.0          # sampling rate relative to 4 fps (see at_frame_rate)
 
     def offset_at(self, seconds: float) -> float:
         """Clock offset in force `seconds` into the video."""
@@ -380,6 +387,12 @@ class CameraConfig:
 
 
 CLOCK_OFFSETS_FILE = "clock_offsets.yaml"
+
+
+def at_frame_rate(config: CameraConfig, sample_every: int) -> CameraConfig:
+    """`config` for a camera sampled every Nth frame: frame counts keep their duration."""
+    rate = rate_of(sample_every)
+    return replace(config, rate=rate, min_detections=scaled_count(config.min_detections, rate))
 
 
 def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:

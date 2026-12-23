@@ -43,11 +43,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
-from .fusion import FrameRead, FusedRead, MultiContainerFuser, best_reading
+from .frame_rate import independent_reads
+from .fusion import STATUS_RANK, FrameRead, FusedRead, MultiContainerFuser, best_reading
 from .plates import TRAILER, VEHICLE, FusedPlate, Fragment, PlateRead, fuse_plates, plates_in_frame
 
 CODE_ROLES = ("side", "codes", "backup")
@@ -360,12 +361,21 @@ class OcrService:
         return None
 
 
-def fuse_event(reads: EventReads, fuser=None) -> tuple[FusedRead, FusedPlate, FusedPlate]:
-    """Fused code(s), vehicle plate and trailer plate of one event."""
+def fuse_event(reads: EventReads, fuser=None, *, gaps: Optional[Mapping[str, int]] = None
+               ) -> tuple[FusedRead, FusedPlate, FusedPlate]:
+    """Fused code(s), vehicle plate and trailer plate of one event.
+
+    `gaps` (src.frame_rate.vote_gaps): cameras sampled faster than 4 fps, whose
+    equal readings on nearly the same moment count as one vote.
+    """
     fuser = fuser or MultiContainerFuser()
     frames = [best_reading(rs) for _, rs in sorted(reads.code_reads.items())]
-    return (fuser.fuse(frames), fuse_plates(reads.plate_reads, VEHICLE),
-            fuse_plates(reads.plate_reads, TRAILER))
+    plates = reads.plate_reads
+    if gaps:
+        frames = independent_reads(frames, gaps, value=lambda r: r.code,
+                                   strength=lambda r: (STATUS_RANK[r.status], -r.edits, r.conf))
+        plates = independent_reads(plates, gaps, value=lambda r: r.plate, strength=lambda r: r.conf)
+    return (fuser.fuse(frames), fuse_plates(plates, VEHICLE), fuse_plates(plates, TRAILER))
 
 
 def keep_job_crops(pass_uid: str, crops: Sequence[SpooledCrop], out_dir) -> "Path":

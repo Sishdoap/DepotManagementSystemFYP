@@ -32,6 +32,7 @@ from typing import Callable, Mapping, Optional, Sequence
 import numpy as np
 
 from .footage import Detection, crop_box
+from .frame_rate import BASE_SAMPLE_EVERY, rate_of
 from .live_ocr import CODE_ROLES, PLATE_ROLES, SpooledCrop
 from .truck_make import MAKE_CAMERAS, FrameMake, touches_edge
 from .vehicle_type import FrameType
@@ -66,19 +67,27 @@ class UltralyticsDetector(Detector):
         return [r.boxes.cpu().numpy() for r in self.model.predict(list(images_bgr), **self.kw)]
 
 
-def make_bytetrack():
-    """A ByteTrack tracker configured like `model.track(tracker="bytetrack.yaml")`."""
+def make_bytetrack(sample_every: int = BASE_SAMPLE_EVERY):
+    """A ByteTrack tracker configured like `model.track(tracker="bytetrack.yaml")`.
+
+    `track_buffer` counts frames; it is scaled so a lost track is remembered
+    for the same time (7.5 s) at any frame rate.
+    """
     from ultralytics.trackers.byte_tracker import BYTETracker
     from ultralytics.utils import IterableSimpleNamespace, YAML
     from ultralytics.utils.checks import check_yaml
-    return BYTETracker(args=IterableSimpleNamespace(**YAML.load(check_yaml("bytetrack.yaml"))))
+    cfg = YAML.load(check_yaml("bytetrack.yaml"))
+    cfg["track_buffer"] = round(cfg["track_buffer"] * rate_of(sample_every))
+    return BYTETracker(args=IterableSimpleNamespace(**cfg))
 
 
 class MultiCameraTracker:
     """One detector, one tracker per camera."""
 
     def __init__(self, detector: Detector, tracker_factory: Callable = make_bytetrack,
-                 labels: Mapping[int, str] = VEHICLE_CLASSES):
+                 labels: Mapping[int, str] = VEHICLE_CLASSES,
+                 sample_every: Optional[Mapping[str, int]] = None):
+        self.sample_every = dict(sample_every or {})   # cameras not at 4 fps
         self.detector = detector
         self.tracker_factory = tracker_factory
         self.labels = labels
@@ -94,7 +103,9 @@ class MultiCameraTracker:
         for f, det in zip(frames, results):
             tracker = self.trackers.get(f.camera)
             if tracker is None:
-                tracker = self.trackers[f.camera] = self.tracker_factory()
+                tracker = self.trackers[f.camera] = (
+                    self.tracker_factory(self.sample_every[f.camera])
+                    if f.camera in self.sample_every else self.tracker_factory())
             tracks = tracker.update(det, f.image)
             dets = []
             for row in np.asarray(tracks).reshape(-1, 8):

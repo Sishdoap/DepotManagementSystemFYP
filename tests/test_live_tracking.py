@@ -9,6 +9,7 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 import numpy as np
+import pytest
 
 from src.footage import Detection
 from src.live_tracking import (CropSpool, Detector, MultiCameraTracker, frame_types, type_crops)
@@ -99,3 +100,22 @@ def test_type_crops_and_frame_types():
     assert list(ft) == [(1, 4)] and ft[(1, 4)].top == "container_carrier"
     assert ft[(1, 4)].box_px == 200
     assert frame_types(FakeClassifier(), "557", [], []) == {}
+
+
+def test_faster_camera_gets_its_own_tracker_settings():
+    made = []
+
+    def factory(sample_every=5):
+        made.append(sample_every)
+        return FakeTracker()
+
+    t = MultiCameraTracker(FakeDetector(), factory, sample_every={"561": 2})
+    t.step([frame("561"), frame("557")])
+    assert sorted(made) == [2, 5]
+
+
+def test_lost_tracks_are_remembered_equally_long_at_any_rate():
+    pytest.importorskip("ultralytics")
+    from src.live_tracking import make_bytetrack
+    base, fast = make_bytetrack(), make_bytetrack(2)
+    assert fast.args.track_buffer == 2.5 * base.args.track_buffer

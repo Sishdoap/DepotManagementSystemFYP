@@ -95,6 +95,8 @@ class TestLiveFiles:
                                       write_status)
         p = write_pass_thumbnail("uid1", "561", np.zeros((900, 1800, 3), np.uint8), live_dir=tmp_path)
         assert p == thumbnail_path("uid1", "561", live_dir=tmp_path) and p.exists()
+        from PIL import Image
+        assert Image.open(p).size == (1600, 800)          # enlarged in the UI: not shrunk to card size
         assert read_status(live_dir=tmp_path) is None
         write_status({"mode": "replay", "lag_s": 3.0}, live_dir=tmp_path)
         assert read_status(live_dir=tmp_path) == {"mode": "replay", "lag_s": 3.0}

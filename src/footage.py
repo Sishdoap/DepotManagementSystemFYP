@@ -426,6 +426,13 @@ def at_frame_rate(config: CameraConfig, sample_every: int) -> CameraConfig:
     return replace(config, rate=rate, min_detections=scaled_count(config.min_detections, rate))
 
 
+def _has_own_recordings(videos_dir) -> bool:
+    """Does the folder hold files of our recorder (cam<port>_<date>_<time>)?"""
+    folder = Path(videos_dir).expanduser()
+    return folder.is_dir() and any(p.suffix.lower() in VIDEO_SUFFIXES and _CAM_NAME_RE.match(p.name)
+                                   for p in folder.iterdir())
+
+
 def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     """Read config/cameras.yaml into {camera id: CameraConfig}.
 
@@ -435,6 +442,13 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     `videos_dir` holds a `clock_offsets.yaml` (written by
     scripts/measure_clock_offsets.py --write), its offsets replace the
     configured ones: `{camera: offset}` or `{camera: [[from s, offset], ...]}`.
+
+    Files of our own recorder without a measured offset get zero, not the
+    12 Aug values: the recorder names every camera's file from the same PC
+    clock, so the cameras nearly agree with each other (burned-in clocks:
+    558/560/561 within 0.15 s on 23 Dec 13:00 and 0.7 s on 17 Nov 13:00; the
+    worst found is 559, 2 s off on 16 Nov 17:00). Until 25 Dec such a folder fell back to the 12 Aug
+    offsets, which moved the cameras up to 4 s against each other.
     """
     import yaml
 
@@ -444,6 +458,7 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     if videos_dir is not None and (Path(videos_dir).expanduser() / CLOCK_OFFSETS_FILE).exists():
         with open(Path(videos_dir).expanduser() / CLOCK_OFFSETS_FILE) as f:
             overrides = {str(k): v for k, v in (yaml.safe_load(f) or {}).items()}
+    own = videos_dir is not None and _has_own_recordings(videos_dir)
     configs = {}
     for camera, spec in (raw.get("cameras") or {}).items():
         camera = str(camera)
@@ -478,7 +493,8 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
             merge_gap_s=(float(spec["merge_gap_s"]) if spec.get("merge_gap_s") is not None
                          else None),
             opens_events=bool(spec.get("opens_events", True)),
-            clock_offsets=_parse_clock_offsets(overrides.get(camera, spec.get("clock_offset_s", 0))),
+            clock_offsets=_parse_clock_offsets(overrides.get(
+                camera, 0 if own else spec.get("clock_offset_s", 0))),
         )
     return configs
 

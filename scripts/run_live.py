@@ -38,8 +38,8 @@ Clock offsets: live recordings are stamped with the PC clock, measured
 within 1 s of the camera overlay (13 Nov), so live mode uses zero offsets
 unless --offsets-from points at an hour folder with a measured
 clock_offsets.yaml. --replay of one hour uses that hour's clock_offsets.yaml
-when present; a multi-hour replay uses zero offsets like live mode (or
---offsets-from).
+when present and zero offsets otherwise (load_camera_configs); a multi-hour
+replay uses zero offsets like live mode (or --offsets-from).
 
 For the dashboard (scripts/depot_dashboard.py) it also writes, under
 --live-dir: a preview of each camera about once a second with the tracked

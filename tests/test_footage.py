@@ -65,6 +65,21 @@ def test_clock_offsets_file_overrides_config(tmp_path):
     assert configs["561"].offset_at(0) == 3.16          # not measured: config value kept
 
 
+def test_own_recordings_do_not_get_the_12_aug_offsets(tmp_path):
+    cfg = tmp_path / "cameras.yaml"
+    cfg.write_text("cameras:\n"
+                   "  558: {role: codes, lane: [[0,0],[1,0],[1,1]], clock_offset_s: [[0, 6.59], [2090, 8.43]]}\n"
+                   "  561: {role: cab, lane: [[0,0],[1,0],[1,1]], clock_offset_s: 3.16}\n")
+    hour = tmp_path / "1300"
+    hour.mkdir()
+    (hour / "cam558_2026-12-23_13-00-02.mkv").touch()
+    configs = load_camera_configs(cfg, videos_dir=hour)
+    assert configs["558"].offset_at(3000) == 0 and configs["561"].offset_at(0) == 0
+    (hour / "clock_offsets.yaml").write_text("558: 1.25\n")      # a measured value still wins
+    configs = load_camera_configs(cfg, videos_dir=hour)
+    assert configs["558"].offset_at(0) == 1.25 and configs["561"].offset_at(0) == 0
+
+
 class TestFindRecordings:
     def test_one_file_per_camera_both_formats(self, tmp_path):
         for name in (NAME, "cam561_2026-11-13_09-00-02.mkv", "notes.txt", "cam560_x.mkv"):

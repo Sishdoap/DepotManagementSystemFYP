@@ -224,3 +224,48 @@ class TestDropUnmoved:
 
     def test_camera_without_the_setting_gives_no_evidence(self):
         assert len(self.run({"561": self.track(1, 0, 1000, 1000)}, moved_px=None).events) == 1
+
+
+class TestDropLeaving:
+    """A truck driving out through the entry lane is not an arrival, even if a
+    part of its broken-up track moves forward."""
+    LANE = ((0, 0), (5000, 0), (5000, 5000), (0, 5000))
+    track = staticmethod(TestDropUnmoved.track)
+
+    def run(self, tracks, leaving_px=200):
+        kw = {"moved_px": 120, "leaving_px": leaving_px}
+        configs = {"561": CameraConfig("561", "cab", self.LANE, direction="+y", **kw),
+                   "558": CameraConfig("558", "codes", self.LANE, direction="-y", **kw),
+                   "557": CameraConfig("557", "side", self.LANE, direction="+y", moved_px=120,
+                                       opens_events=False)}
+        return extract_events(tracks, configs, {c: RecordingInfo(c, T0) for c in configs})
+
+    def test_part_of_a_leaving_truck_is_dropped(self):
+        # drives out on 558 (down the image), rolls forward a little on 561
+        ex = self.run({"558": self.track(1, 0, 500, 1500), "561": self.track(2, 10, 1000, 1300)})
+        assert ex.events == []
+        assert "driving out" in ex.rejected[-1]["reason"]
+
+    def test_without_the_setting_it_is_kept(self):
+        assert len(self.run({"558": self.track(1, 0, 500, 1500),
+                             "561": self.track(2, 10, 1000, 1300)}, leaving_px=None).events) == 1
+
+    def test_arrival_right_after_a_leaving_truck_is_kept(self):
+        ex = self.run({"561": self.track(1, 0, 1500, 500) + self.track(2, 10, 500, 900),
+                       "558": self.track(3, 16, 1500, 1000)})
+        assert len(ex.events) == 1 and ex.events[0].cameras == ["561", "558"]
+
+    def test_leaving_truck_long_before_does_not_matter(self):
+        ex = self.run({"561": self.track(1, 0, 1500, 500) + self.track(2, 60, 500, 900)})
+        assert len(ex.events) == 1
+
+    def test_side_camera_is_no_proof_of_entering(self):
+        ex = self.run({"558": self.track(1, 0, 500, 1500), "561": self.track(2, 10, 1000, 1300),
+                       "557": self.track(3, 9, 500, 3000)})
+        assert ex.events == [] and ex.detections == {}
+
+    def test_track_beside_the_lane_is_no_evidence(self):
+        beside = [Detection(d.t, d.frame, d.label, d.conf,
+                            (d.box[0] + 6000, d.box[1], d.box[2] + 6000, d.box[3]), d.track_id)
+                  for d in self.track(1, 0, 500, 1500)]
+        assert len(self.run({"558": beside, "561": self.track(2, 10, 1000, 1300)}).events) == 1

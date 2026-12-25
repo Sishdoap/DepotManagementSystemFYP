@@ -250,6 +250,32 @@ def load_tracks_csv(path) -> dict[str, list[Detection]]:
     return by_camera
 
 
+class TrackWriter:
+    """Writes tracked detections as they come, in the format load_tracks_csv reads.
+
+    With the tracks saved, event rules can be changed and checked in seconds
+    instead of decoding the hour again. Holds no plates or images.
+    """
+    FIELDS = ("camera", "track_id", "t", "frame", "label", "conf", "x1", "y1", "x2", "y2")
+
+    def __init__(self, path):
+        import csv
+
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "w", newline="")
+        self._csv = csv.writer(self._file)
+        self._csv.writerow(self.FIELDS)
+
+    def write(self, camera: str, detections: Iterable[Detection]) -> None:
+        for d in detections:
+            if d.track_id is not None:
+                self._csv.writerow([camera, d.track_id, round(d.t, 3), d.frame, d.label,
+                                    round(d.conf, 3), *(round(v, 1) for v in d.box)])
+
+    def close(self) -> None:
+        self._file.close()
+
+
 def crop_box(frame, box, pad_frac: float = 0.10):
     """The detection box cut from a frame (numpy image), padded by `pad_frac` per side.
 
@@ -332,6 +358,10 @@ class CameraConfig:
                    direction to show that the vehicle drove through (None =
                    this camera gives no evidence). Used per event, not per
                    pass: see src.events.drop_unmoved.
+    leaving_px     a track in the entry lane that goes this far against the
+                   entry direction shows a vehicle driving out through it
+                   (None = no evidence from this camera). Only for cameras
+                   looking down on the lane; see src.events.drop_leaving.
     light_max_height_px
                    on a side view, a vehicle whose box never gets this tall
                    is a light vehicle, not a truck (None = no check); see
@@ -366,6 +396,7 @@ class CameraConfig:
     stationary_s: Optional[float] = None
     stationary_px: float = 300.0
     moved_px: Optional[float] = None
+    leaving_px: Optional[float] = None
     light_max_height_px: Optional[float] = None
     anchor: str = "start"
     merge_gap_s: Optional[float] = None
@@ -440,6 +471,7 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
                           else None),
             stationary_px=float(spec.get("stationary_px", 300)),
             moved_px=(float(spec["moved_px"]) if spec.get("moved_px") is not None else None),
+            leaving_px=(float(spec["leaving_px"]) if spec.get("leaving_px") is not None else None),
             light_max_height_px=(float(spec["light_max_height_px"])
                                  if spec.get("light_max_height_px") is not None else None),
             anchor=anchor,

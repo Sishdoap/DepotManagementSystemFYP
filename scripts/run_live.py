@@ -83,7 +83,9 @@ root_dir = current_dir.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src.footage import at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs  # noqa: E402
+from src.footage import (  # noqa: E402
+    TrackWriter, at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs,
+)
 from src.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates  # noqa: E402
 
 DONE = object()
@@ -214,6 +216,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-crops", default=None,
                         help="Keep each final pass's crops (+ crops.json) under this folder for "
                              "reading again later (scripts/reread_test_passes.py); results unchanged.")
+    parser.add_argument("--save-tracks", default=None,
+                        help="Also write every tracked box to this CSV (format of "
+                             "scripts/track_trucks.py), to check event rules without decoding again.")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
     return parser
@@ -293,6 +298,7 @@ def main():
     print(f"Plates: {args.plate_mode}" + (f" ({args.plate_weights})" if args.plate_mode != "ocr" else "")
           + (f" on cameras {', '.join(args.plate_cameras)} only" if args.plate_cameras else ""), flush=True)
 
+    track_writer = TrackWriter(args.save_tracks) if args.save_tracks else None
     tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf),
                                  sample_every=other_rate)
     classifier = UltralyticsVehicleTypeClassifier()
@@ -407,6 +413,9 @@ def main():
             assembler = LiveEventAssembler({c: configs[c] for c in cameras},
                                            {c: followers[c].reference for c in cameras})
         out = tracker.step(batch)
+        if track_writer is not None:
+            for sf in batch:
+                track_writer.write(sf.camera, out.get(sf.camera, []))
         for sf in batch:
             dets = out.get(sf.camera, [])
             latest_t[sf.camera] = sf.t
@@ -464,6 +473,8 @@ def main():
                   f"done {ocr_done}", flush=True)
 
     stop.set()
+    if track_writer is not None:
+        track_writer.close()
     for f in followers.values():
         f.stop()
     if replay and assembler is not None:

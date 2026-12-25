@@ -13,6 +13,8 @@
 # moved_px:        an event is kept only if the vehicle advances this far in the
 #                  entry direction on at least one camera (a truck standing in
 #                  the lane is not an arrival)
+# leaving_px:      overhead cameras: a track in the entry lane going this far the
+#                  other way is a vehicle driving out through it
 # light_max_height_px: side view only: a vehicle whose box never gets this
 #                  tall is a light vehicle (cars and vans 351-527 px, trucks
 #                  >= 950 px on 12 Aug and 13-17 Nov, except one empty chassis)
@@ -33,6 +35,7 @@ cameras:
     min_box_px: 500
     direction: +y     # cab drives towards the camera (down the image)
     moved_px: 120
+    leaving_px: 200
     clock_offset_s: [[0, 3.16], [2090, 4.38]]
   558:
     # Overhead down the entry lane; trucks drive away from the camera, so
@@ -44,6 +47,7 @@ cameras:
     min_box_px: 500
     direction: -y     # drives away from the camera (up the image)
     moved_px: 120
+    leaving_px: 200
     clock_offset_s: [[0, 6.59], [2090, 8.43]]
   559:
     # Same lane further on. Trucks in the outbound lane on the right
@@ -55,6 +59,7 @@ cameras:
     min_detections: 1
     direction: -y
     moved_px: 120
+    leaving_px: 200
     clock_offset_s: [[0, 3.34], [2090, 4.81]]
   557:
     # Close side view at the gate (NOT a yard panorama — that impression

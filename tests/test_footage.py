@@ -298,6 +298,7 @@ class TestTracksCsv:
 def test_cameras_yaml_sets_movement_and_height_rules():
     cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")
     assert {c for c, k in cfg.items() if k.moved_px == 120} == {"557", "558", "559", "560", "561"}
+    assert {c for c, k in cfg.items() if k.leaving_px == 200} == {"558", "559", "561"}
     assert {c: k.light_max_height_px for c, k in cfg.items() if k.light_max_height_px} == {"557": 700, "560": 700}
 
 
@@ -311,3 +312,14 @@ def test_cameras_yaml_sets_movement_and_height_rules():
 def test_preview_boxes_only_vehicles_in_the_entry_lane(camera, box, shown):
     cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")[camera]
     assert in_entry_lane_now(Detection(0.0, 0, "car", 0.9, box, 1), cfg) is shown
+
+
+def test_saved_tracks_read_back_the_same(tmp_path):
+    from src.footage import TrackWriter, load_tracks_csv
+
+    d = Detection(1.25, 25, "truck", 0.875, (1.0, 2.0, 3.5, 4.0), 7)
+    w = TrackWriter(tmp_path / "sub" / "tracks.csv")
+    w.write("561", [d, Detection(1.25, 25, "truck", 0.9, (0, 0, 1, 1), None)])   # no id: not a track
+    w.write("558", [])
+    w.close()
+    assert load_tracks_csv(tmp_path / "sub" / "tracks.csv") == {"561": [d]}

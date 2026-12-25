@@ -209,3 +209,39 @@ def test_replay_of_the_12_aug_hour_gives_the_batch_events():
     assert len(batch) == 16
     assert pass_sets(e for _, e in live) == pass_sets(batch)
     assert all(t is not None for t, _ in live)        # all final before the recording ended
+
+
+class TestLeavingTruck:
+    """drop_leaving in live order: the leaving truck may still be in view, or already forgotten."""
+    CONFIGS = {"561": cfg("561", "cab", direction="+y", moved_px=120, leaving_px=200),
+               "558": cfg("558", "codes", direction="-y", moved_px=120, leaving_px=200)}
+
+    @staticmethod
+    def moving(cam, tid, t0, t1, y0, y1):
+        dets = track(cam, tid, t0, t1)
+        n = max(1, len(dets) - 1)
+        return [Detection(d.t, d.frame, d.label, d.conf,
+                          (1000, y0 + (y1 - y0) * i / n, 2000, y0 + (y1 - y0) * i / n + 800), tid)
+                for i, d in enumerate(dets)]
+
+    def replay(self, tracks, **kw):
+        live = LiveEventAssembler(self.CONFIGS, RECS, **kw)
+        return [e for _, e in live.replay(tracks)]
+
+    def test_leaving_truck_still_in_view_when_the_event_would_be_final(self):
+        false_entry = self.moving("561", 1, 10, 20, 400, 800)
+        out = self.moving("558", 2, 5, 25, 0, 500)               # drives out, then waits in view
+        out += [Detection(d.t, d.frame, d.label, d.conf, out[-1].box, 2)
+                for d in track("558", 2, 25.25, 300)]
+        assert self.replay({"561": false_entry, "558": out}) == []
+
+    def test_dropped_event_does_not_come_back_when_old_tracks_are_forgotten(self):
+        out = self.moving("561", 1, 0, 10, 1500, 400)
+        false_entry = self.moving("561", 2, 30, 35, 400, 800)     # ends 25 s after the leaving track
+        later = self.moving("558", 3, 400, 405, 1000, 900)        # keeps the clock running
+        assert self.replay({"561": out + false_entry, "558": later}, keep_s=100.0) == []
+
+    def test_arrival_is_still_reported(self):
+        tracks = {"561": self.moving("561", 1, 10, 20, 400, 1500),
+                  "558": self.moving("558", 2, 15, 30, 1500, 400)}
+        assert pass_sets(self.replay(tracks)) == [(("558", 2), ("561", 1))]

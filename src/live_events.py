@@ -126,6 +126,17 @@ class LiveEventAssembler:
                         if latest - dets[-1].t >= self.track_timeout_s for d in dets]
         return out
 
+    def unfinished_tracks(self) -> dict[str, list[Detection]]:
+        """Tracks still in progress on the cameras that can show a vehicle leaving."""
+        out = {}
+        for cam, by_id in self.tracks.items():
+            if self.configs[cam].leaving_px is None:
+                continue
+            latest = self.latest_t.get(cam, float("-inf"))
+            out[cam] = [d for dets in by_id.values()
+                        if latest - dets[-1].t < self.track_timeout_s for d in dets]
+        return out
+
     def _may_become_pass(self, camera: str, dets: list[Detection]) -> bool:
         """Could this unfinished track still be kept as a pass (src.footage.pass_rejections)?
 
@@ -169,7 +180,9 @@ class LiveEventAssembler:
         """Re-assemble; `final_all` finalises everything (end of a replay)."""
         now = self.now()
         tracks = self.tracks_snapshot() if final_all else self.ended_tracks()
-        ex = extract_events(tracks, self.configs, self.recordings, **self.assembly_kwargs)
+        ex = extract_events(tracks, self.configs, self.recordings,
+                            in_progress=None if final_all else self.unfinished_tracks(),
+                            **self.assembly_kwargs)
         events = ex.events
         result = LiveUpdate(now=now)
         tol = timedelta(seconds=self.assembly_kwargs["clock_tolerance_s"])
@@ -199,6 +212,7 @@ class LiveEventAssembler:
                 result.detections[(p.camera, p.track_id)] = ex.detections.get((p.camera, p.track_id), [])
         if now is not None and not final_all:
             held = {(p.camera, p.track_id) for e in result.provisional for p in e.passes}
+            held |= self._dropped_keys(ex, now - timedelta(seconds=self.keep_s))
             self._forget_before(now - timedelta(seconds=self.keep_s), keep=held)
         return result
 
@@ -234,6 +248,19 @@ class LiveEventAssembler:
 
     def tracks_snapshot(self) -> dict[str, list[Detection]]:
         return {cam: [d for dets in by_id.values() for d in dets] for cam, by_id in self.tracks.items()}
+
+    @staticmethod
+    def _dropped_keys(ex, cutoff: datetime) -> set:
+        """Tracks to keep so that an event dropped as leaving stays dropped.
+
+        Forgetting the leaving track a few seconds before the event's own
+        tracks would bring the false event back, as final. So the event's
+        tracks and every leaving track are kept until the whole event is
+        old, and then go together.
+        """
+        recent = [e for e in ex.driving_out if e.end >= cutoff]
+        passes = [p for e in recent for p in e.passes] + (ex.leaving if recent else [])
+        return {(p.camera, p.track_id) for p in passes}
 
     def _forget_before(self, cutoff: datetime, keep: frozenset = frozenset()):
         """Drop tracks that ended before `cutoff` and belong to final events (or none).

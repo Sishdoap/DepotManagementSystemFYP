@@ -108,7 +108,7 @@ LANE_BONUS = 0.15
 def hour_label(hour: str) -> str:
     """'2026-11-16_1300' -> '16 Nov 13:00'."""
     d = datetime.strptime(hour, "%Y-%m-%d_%H%M")
-    return d.strftime("%d Nov %H:%M")
+    return d.strftime("%d %b %H:%M")
 
 
 def load_passes(db_path: Path) -> list[dict]:

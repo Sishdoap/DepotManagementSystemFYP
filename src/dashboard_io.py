@@ -149,8 +149,9 @@ def thumbnail_path(pass_uid: str, camera: str, *, live_dir: Path | str = DEFAULT
 
 
 def write_pass_thumbnail(pass_uid: str, camera: str, crop_bgr: np.ndarray, *,
-                         live_dir: Path | str = DEFAULT_LIVE_DIR, max_side: int = 640) -> Path:
-    """A small picture of a truck pass from one camera (shown on its profile card)."""
+                         live_dir: Path | str = DEFAULT_LIVE_DIR, max_side: int = 1600) -> Path:
+    """A truck pass's picture from one camera: shown small on its profile card and
+    enlarged on a click, so it is kept large enough to read a plate or a badge."""
     path = thumbnail_path(pass_uid, camera, live_dir=live_dir)
     _atomic_write(path, _jpeg(crop_bgr, max_side))
     return path

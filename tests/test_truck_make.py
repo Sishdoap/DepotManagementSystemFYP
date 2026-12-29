@@ -63,6 +63,7 @@ def test_fuse_averages_561_frames_with_threshold():
 def test_make_only_for_applicable_or_unknown_types():
     frames = [FrameMake("561", 0, probs(hino=1.0))]
     assert fuse_make(frames, "light_vehicle").make is None
+    assert fuse_make(frames, "truck").make == "hino"
     assert fuse_make(frames, "other").make is None
     assert fuse_make(frames, UNKNOWN).make == "hino"
     assert fuse_make(frames, "tanker").make == "hino"

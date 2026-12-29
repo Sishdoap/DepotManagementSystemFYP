@@ -1,5 +1,6 @@
 """Tests for following recordings while they are written (src/live_source.py)."""
 
+import queue
 import shutil
 import sys
 import threading
@@ -16,7 +17,7 @@ import av
 import pytest
 import numpy as np
 
-from src.live_source import CameraFollower, GrowingFile, StreamFollower, camera_files, replay_files
+from src.live_source import CameraFollower, FrameMerger, GrowingFile, StreamFollower, camera_files, replay_files
 
 
 def make_mkv(path, n_frames=40, fps=20):
@@ -231,3 +232,56 @@ def test_stream_follower_samples_reconnects_and_keeps_one_clock(tmp_path):
     assert got[8].t == pytest.approx(22.0)
     assert got[8].frame == 40 and str(got[8].file) == "stream-561"
     assert f.last_error == "OSError" and "pw" not in repr(f.label)
+
+
+class _F:
+    def __init__(self, camera, t):
+        self.camera, self.t = camera, t
+
+
+def _queues(**times):
+    done, qs = object(), {}
+    for cam, ts in times.items():
+        qs[cam] = queue.Queue()
+        for t in ts:
+            qs[cam].put(_F(cam, t))
+        qs[cam].put(done)
+    return qs, done
+
+
+def _drain(m):
+    out = []
+    while not m.finished:
+        out.append([(f.camera, f.t) for f in m.next_batch()])
+    return [b for b in out if b]
+
+
+def test_merger_same_rate_gives_one_batch_per_step():
+    m = FrameMerger(*_queues(a=[0, .25, .5], b=[0, .25, .5]), wait_for_all=True)
+    assert _drain(m) == [[("a", t), ("b", t)] for t in (0, .25, .5)]
+
+
+def test_merger_keeps_a_faster_camera_level_with_the_others():
+    fast = [round(i * 0.1, 1) for i in range(21)]
+    m = FrameMerger(*_queues(a=fast, b=[i * 0.25 for i in range(9)]), wait_for_all=True)
+    now, spread, n = {"a": 0.0, "b": 0.0}, 0.0, 0
+    for batch in _drain(m):
+        assert len({c for c, _ in batch}) == len(batch)
+        for c, t in batch:
+            assert t >= now[c]
+            now[c] = t
+            n += 1
+        spread = max(spread, abs(now["a"] - now["b"]))
+    assert n == 30 and spread <= 0.25
+
+
+def test_merger_waits_for_every_camera_only_in_a_replay():
+    qs = {"a": queue.Queue(), "b": queue.Queue()}
+    qs["a"].put(_F("a", 5.0))
+    assert FrameMerger(qs, object(), wait_for_all=True).next_batch(timeout_s=0.01) == []
+    qs["a"].put(_F("a", 5.25))
+    m = FrameMerger(qs, object(), wait_for_all=False)
+    assert [f.t for f in m.next_batch()] == [5.25]
+    m.drop("b")
+    assert m.next_batch(timeout_s=0.01) == [] and not m.finished
+

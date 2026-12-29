@@ -37,6 +37,30 @@ Design decisions, mostly from the hand-off notes:
 - The weights file is checked against the card's sha256 on load, so a
   stale copy cannot be evaluated by mistake.
 
+**What the system reports: truck or light vehicle** (user decision,
+2026-12-23). The collaborator's part of the depot handles container trucks
+only, and the footage holds almost no box trucks or tankers, so the five
+model classes cannot be told apart reliably or tested here. The model is
+unchanged; `truck_or_light` groups the fused probabilities instead:
+
+    truck          container_carrier + tanker + box_truck + other
+    light_vehicle  light_vehicle
+
+"other" counts as a truck because on this footage it is mostly a cab seen
+head-on on camera 561 (12 Aug, development data). The 0.6 threshold applies
+to the grouped probability, so a truck whose probability was split between
+truck classes is no longer "unknown". The price: a box truck or tanker is
+not told apart from a container truck.
+
+**Height decides when a side camera saw the vehicle** (`apply_height`,
+2026-12-23). The model does not recognise the depot's light vehicles (0 of 6
+labelled), but on 557/560 every vehicle drives past at the same distance, so
+the height of its box in pixels is a size measurement: cars and vans 351-527
+px, trucks >= 950 px. One truck of about 60 fell below the limit (only its
+empty chassis was tracked); src.profiles puts such a truck right when a
+trailer plate or a checked container code was read. Without a side view the
+model's answer stands.
+
 The label sheet (scripts/make_label_sheet.py) uses its own words for the
 types; LABEL_TO_CLASS maps them.
 """
@@ -55,6 +79,9 @@ import numpy as np
 
 CLASSES = ("container_carrier", "tanker", "box_truck", "light_vehicle", "other")
 UNKNOWN = "unknown"
+TRUCK = "truck"
+LIGHT_VEHICLE = "light_vehicle"
+REPORTED_CLASSES = (TRUCK, LIGHT_VEHICLE)
 LABEL_TO_CLASS = {
     "container_truck": "container_carrier",
     "container_carrier": "container_carrier",
@@ -69,6 +96,20 @@ LABEL_TO_CLASS = {
 def label_to_class(label: str) -> Optional[str]:
     """Label sheet vehicle_type -> classifier class, None if blank/unknown."""
     return LABEL_TO_CLASS.get((label or "").strip().lower())
+
+
+def reported_class(name: str) -> str:
+    """Any model class, sheet word or reported class -> truck / light_vehicle.
+
+    Blank stays blank and "unknown" stays unknown, so old five-class labels
+    and predictions can be scored on the two reported classes.
+    """
+    name = (name or "").strip().lower()
+    if name in ("", UNKNOWN) or name in REPORTED_CLASSES:
+        return name
+    if name not in LABEL_TO_CLASS:
+        raise ValueError(f"unknown vehicle type {name!r}")
+    return LIGHT_VEHICLE if LABEL_TO_CLASS[name] == LIGHT_VEHICLE else TRUCK
 
 
 class VehicleTypeClassifier(ABC):
@@ -184,6 +225,40 @@ def fuse_vehicle_type(frames: Iterable[FrameType], *, min_conf: float = 0.6,
     top = max(CLASSES, key=mean.get)
     return FusedType(top if mean[top] >= min_conf else UNKNOWN, mean[top], top, len(frames),
                      tuple(sorted({f.camera for f in frames})), mean)
+
+
+def truck_or_light(fused: FusedType, *, min_conf: float = 0.6) -> FusedType:
+    """Group a five-class fused result into truck / light_vehicle; UNKNOWN below `min_conf`.
+
+    `mean` keeps the five-class averages, so the detail is not lost.
+    """
+    if not fused.frames:
+        return FusedType(UNKNOWN)
+    light = fused.mean.get(LIGHT_VEHICLE, 0.0)
+    truck = sum(p for c, p in fused.mean.items() if c != LIGHT_VEHICLE)
+    top, conf = (LIGHT_VEHICLE, light) if light > truck else (TRUCK, truck)
+    return FusedType(top if conf >= min_conf else UNKNOWN, conf, top, fused.frames,
+                     fused.cameras, fused.mean)
+
+
+def vehicle_height(boxes: Iterable[tuple], nth: int = 3) -> Optional[float]:
+    """Height (px) of a tracked vehicle: its `nth` tallest box, so a stray box does not count."""
+    heights = sorted((b[3] - b[1] for b in boxes), reverse=True)
+    return heights[min(nth, len(heights)) - 1] if heights else None
+
+
+def apply_height(fused: FusedType, height: Optional[float], light_max_height: float) -> FusedType:
+    """Decide truck / light_vehicle by side-view height; unchanged without a side view.
+
+    `conf` becomes the model's own probability for the decided type: it can
+    be low, which shows that height and model disagree.
+    """
+    if height is None:
+        return fused
+    light = fused.mean.get(LIGHT_VEHICLE, 0.0)
+    kind = LIGHT_VEHICLE if height < light_max_height else TRUCK
+    conf = 0.0 if not fused.mean else light if kind == LIGHT_VEHICLE else 1.0 - light
+    return FusedType(kind, conf, kind, fused.frames, fused.cameras, fused.mean)
 
 
 def single_frame_type(frames: Iterable[FrameType], camera: Optional[str] = None,

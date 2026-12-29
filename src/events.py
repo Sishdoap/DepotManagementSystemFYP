@@ -53,8 +53,8 @@ from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional
 
 from .footage import (
-    CAMERA_ROLES, CameraConfig, Detection, RecordingInfo, group_by_track, pass_rejections,
-    wall_clock,
+    CAMERA_ROLES, CameraConfig, Detection, RecordingInfo, entry_progress, group_by_track,
+    pass_rejections, wall_clock,
 )
 
 
@@ -199,6 +199,86 @@ def camera_chain(configs: Mapping[str, CameraConfig]) -> list[str]:
                   key=lambda c: CAMERA_ROLES.index(configs[c].role))
 
 
+def drop_unmoved(events: Iterable[Event], configs: Mapping[str, CameraConfig],
+                 detections: Mapping[tuple[str, int], list[Detection]]
+                 ) -> tuple[list[Event], list[Event]]:
+    """(events of vehicles that drove through, events of vehicles that only stood there).
+
+    A truck standing in the entry lane is re-tracked under a new id every
+    few seconds, and every new track used to open an event: on 16 Nov one
+    truck gave 56 of the 111 test passes. Each fragment is too short for the
+    per-track `stationary_s` rule, so the check is made on the event: at
+    least one of its passes must advance `moved_px` in the entry direction.
+    One is enough, because a truck may stand in view of one camera while
+    another sees it drive on. An event with a pass on a camera without
+    `moved_px` is kept (no evidence either way).
+
+    All 78 vehicles checked on 12 Aug and 13, 16 and 17 Nov (development data)
+    advance at least 214 px on some camera, so the limit is 120 px. How much
+    a standing truck's fragments jitter is still to be measured on the 16 Nov
+    hours. The rule does not catch outbound vehicles that move.
+    """
+    kept, unmoved = [], []
+    for e in events:
+        def moved(p: CameraPass) -> bool:
+            c = configs[p.camera]
+            return (c.moved_px is None or c.direction is None
+                    or entry_progress(detections[(p.camera, p.track_id)], c) >= c.moved_px)
+        (kept if any(moved(p) for p in e.passes) else unmoved).append(e)
+    return kept, unmoved
+
+
+def is_leaving_pass(p, config: CameraConfig) -> bool:
+    """Does this track show a vehicle driving out along the entry lane?
+
+    Same lane, size and length limits as a kept pass (pass_rejections), but
+    moving `leaving_px` or more against the entry direction.
+    """
+    n = len(p.detections)
+    return (config.leaving_px is not None and config.direction is not None
+            and n >= config.min_detections
+            and entry_progress(p.detections, config) <= -config.leaving_px
+            and max(d.longest_side for d in p.detections) >= config.min_box_px
+            and sum(config.in_lane(d) for d in p.detections) / n >= 0.5)
+
+
+def drop_leaving(events: Iterable[Event], configs: Mapping[str, CameraConfig],
+                 detections: Mapping[tuple[str, int], list[Detection]],
+                 leaving: Iterable[CameraPass], *, near_s: float = 30.0, min_cameras: int = 2,
+                 ) -> tuple[list[Event], list[Event]]:
+    """(arrivals, events of vehicles driving out through the entry lane).
+
+    On 16 Nov trucks left through the entry lane all afternoon. Each stopped
+    at the barrier, so its track broke up: the part that drives out is
+    dropped as wrong-way, but another part can jitter or roll forward far
+    enough to pass drop_unmoved. The lane holds one vehicle at a time, so a
+    vehicle driving out (`leaving`, see is_leaving_pass) within `near_s` of
+    the event's own passes on the overhead cameras means the event is
+    probably that vehicle.
+
+    An arrival can follow a leaving truck closely, so the event is kept when
+    `min_cameras` overhead cameras saw it advance `moved_px`. Side cameras do
+    not count: they also see the outbound lane. Of the 32 events of 12 Aug
+    and 13 Nov 11:00 (no truck left through the entry lane), none has a
+    leaving track near it. In the four 16 Nov afternoon hours the rule drops
+    all 7 remaining entries (all false; seen while making it; in live
+    order one stays, a truck that drove out 4.5 min later), and in the
+    five labelled 16-17 Nov hours and 86 entries of 22-23 Dec it drops none.
+    """
+    leaving, near = list(leaving), timedelta(seconds=near_s)
+    kept, dropped = [], []
+    for e in events:
+        overhead = [p for p in e.passes if configs[p.camera].leaving_px is not None]
+        advanced = {p.camera for p in overhead if configs[p.camera].moved_px is not None
+                    and entry_progress(detections[(p.camera, p.track_id)], configs[p.camera])
+                    >= configs[p.camera].moved_px}
+        out = bool(overhead) and len(advanced) < min_cameras and any(
+            q.start <= max(p.end for p in overhead) + near
+            and q.end >= min(p.start for p in overhead) - near for q in leaving)
+        (dropped if out else kept).append(e)
+    return kept, dropped
+
+
 @dataclass
 class ExtractedEvents:
     """Everything scripts need from one extraction run."""
@@ -206,12 +286,15 @@ class ExtractedEvents:
     events: list[Event]
     detections: dict[tuple[str, int], list[Detection]]   # (camera, track id) -> kept detections
     rejected: list[dict]                                   # one row per dropped track
+    driving_out: list[Event] = field(default_factory=list)       # events dropped by drop_leaving
+    leaving: list[CameraPass] = field(default_factory=list)      # the tracks that show a vehicle leaving
 
 
 def extract_events(
     tracks: Mapping[str, list[Detection]],
     configs: Mapping[str, CameraConfig],
     recordings: Mapping[str, RecordingInfo],
+    in_progress: Optional[Mapping[str, list[Detection]]] = None,
     **assembly_kwargs,
 ) -> ExtractedEvents:
     """Tracked detections -> lane-filtered, clock-corrected passes -> events.
@@ -220,15 +303,27 @@ def extract_events(
     events (M2 onward), so event numbering is identical everywhere: events
     are numbered 1.. in entry-time order, and the same tracks + config give
     the same events.
+
+    `in_progress` (live mode) holds tracks that have not ended yet. They never
+    become passes here; they only tell drop_leaving that a vehicle is driving
+    out right now, because a truck that stops at the barrier can be tracked
+    for minutes after the false entry it caused would be final.
     """
     chain = camera_chain(configs)
-    passes, detections, rejected = [], {}, []
+    passes, detections, rejected, leaving = [], {}, [], []
     for cam in chain:
         cfg, info = configs[cam], recordings[cam]
+        for p in group_by_track((in_progress or {}).get(cam, [])) if cfg.leaving_px is not None else ():
+            if is_leaving_pass(p, cfg):
+                leaving.append(CameraPass(cam, p.detections[0].track_id,
+                                          wall_clock(info, p.start, cfg.offset_at(p.start)),
+                                          wall_clock(info, p.end, cfg.offset_at(p.end))))
         for p in group_by_track(tracks.get(cam, [])):
             tid = p.detections[0].track_id
             start = wall_clock(info, p.start, cfg.offset_at(p.start))
             end = wall_clock(info, p.end, cfg.offset_at(p.end))
+            if is_leaving_pass(p, cfg):
+                leaving.append(CameraPass(cam, tid, start, end))
             reasons = pass_rejections(p, cfg)
             if reasons:
                 rejected.append({"camera": cam, "track_id": tid, "start": f"{start:%H:%M:%S}",
@@ -249,4 +344,13 @@ def extract_events(
                          "start": f"{p.start:%H:%M:%S}", "end": f"{p.end:%H:%M:%S}",
                          "frames": len(detections.pop((p.camera, p.track_id))),
                          "reason": "matches no event (this camera cannot open events)"})
-    return ExtractedEvents(chain, events, detections, rejected)
+    events, unmoved = drop_unmoved(events, configs, detections)
+    events, driving_out = drop_leaving(events, configs, detections, leaving)
+    for dropped, reason in ((unmoved, "no camera saw the vehicle move in the entry direction"),
+                            (driving_out, "a vehicle was driving out through the entry lane")):
+        for p in (p for e in dropped for p in e.passes):
+            rejected.append({"camera": p.camera, "track_id": p.track_id,
+                             "start": f"{p.start:%H:%M:%S}", "end": f"{p.end:%H:%M:%S}",
+                             "frames": len(detections.pop((p.camera, p.track_id))),
+                             "reason": reason})
+    return ExtractedEvents(chain, events, detections, rejected, driving_out, leaving)

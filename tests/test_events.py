@@ -185,3 +185,87 @@ class TestExtractEvents:
         assert set(ex.detections) == {("561", 1), ("558", 4)}
         assert [(r["camera"], r["track_id"]) for r in ex.rejected] == [("558", 5)]
         assert "outside entry lane" in ex.rejected[0]["reason"]
+
+
+class TestDropUnmoved:
+    """A truck standing in the lane, re-tracked every few seconds, is not an arrival."""
+    LANE = ((0, 0), (5000, 0), (5000, 5000), (0, 5000))
+
+    def run(self, tracks, **kw):
+        kw = {"moved_px": 120, **kw}
+        configs = {"561": CameraConfig("561", "cab", self.LANE, direction="+y", **kw),
+                   "558": CameraConfig("558", "codes", self.LANE, direction="-y", **kw)}
+        rec = {c: RecordingInfo(c, T0) for c in configs}
+        return extract_events(tracks, configs, rec)
+
+    @staticmethod
+    def track(tid, t0, y0, y1, n=8):
+        return [Detection(t0 + i * 0.25, int((t0 + i * 0.25) * 20), "truck", 0.9,
+                          (1000, y0 + (y1 - y0) * i / (n - 1), 1600, y0 + (y1 - y0) * i / (n - 1) + 600), tid)
+                for i in range(n)]
+
+    def test_standing_truck_fragments_are_no_events(self):
+        frags = [d for k in range(4) for d in self.track(k, 60 * k, 1000, 1000 + 5 * k)]
+        ex = self.run({"561": frags})
+        assert ex.events == [] and ex.detections == {}
+        assert len(ex.rejected) == 4 and "move" in ex.rejected[0]["reason"]
+
+    def test_movement_on_one_camera_keeps_the_event(self):
+        ex = self.run({"561": self.track(1, 0, 1000, 1010), "558": self.track(2, 5, 2000, 1500)})
+        assert len(ex.events) == 1 and ex.events[0].cameras == ["561", "558"]
+
+    def test_moving_the_wrong_way_is_not_entering(self):
+        assert self.run({"558": self.track(2, 5, 1500, 1800)}).events == []   # 300 px: under max_wrong_way
+
+    def test_one_jumping_box_is_not_movement(self):
+        t = self.track(1, 0, 1000, 1000)
+        t[-1] = Detection(t[-1].t, t[-1].frame, "truck", 0.9, (1000, 1900, 1600, 2500), 1)
+        assert self.run({"561": t}).events == []
+
+    def test_camera_without_the_setting_gives_no_evidence(self):
+        assert len(self.run({"561": self.track(1, 0, 1000, 1000)}, moved_px=None).events) == 1
+
+
+class TestDropLeaving:
+    """A truck driving out through the entry lane is not an arrival, even if a
+    part of its broken-up track moves forward."""
+    LANE = ((0, 0), (5000, 0), (5000, 5000), (0, 5000))
+    track = staticmethod(TestDropUnmoved.track)
+
+    def run(self, tracks, leaving_px=200):
+        kw = {"moved_px": 120, "leaving_px": leaving_px}
+        configs = {"561": CameraConfig("561", "cab", self.LANE, direction="+y", **kw),
+                   "558": CameraConfig("558", "codes", self.LANE, direction="-y", **kw),
+                   "557": CameraConfig("557", "side", self.LANE, direction="+y", moved_px=120,
+                                       opens_events=False)}
+        return extract_events(tracks, configs, {c: RecordingInfo(c, T0) for c in configs})
+
+    def test_part_of_a_leaving_truck_is_dropped(self):
+        # drives out on 558 (down the image), rolls forward a little on 561
+        ex = self.run({"558": self.track(1, 0, 500, 1500), "561": self.track(2, 10, 1000, 1300)})
+        assert ex.events == []
+        assert "driving out" in ex.rejected[-1]["reason"]
+
+    def test_without_the_setting_it_is_kept(self):
+        assert len(self.run({"558": self.track(1, 0, 500, 1500),
+                             "561": self.track(2, 10, 1000, 1300)}, leaving_px=None).events) == 1
+
+    def test_arrival_right_after_a_leaving_truck_is_kept(self):
+        ex = self.run({"561": self.track(1, 0, 1500, 500) + self.track(2, 10, 500, 900),
+                       "558": self.track(3, 16, 1500, 1000)})
+        assert len(ex.events) == 1 and ex.events[0].cameras == ["561", "558"]
+
+    def test_leaving_truck_long_before_does_not_matter(self):
+        ex = self.run({"561": self.track(1, 0, 1500, 500) + self.track(2, 60, 500, 900)})
+        assert len(ex.events) == 1
+
+    def test_side_camera_is_no_proof_of_entering(self):
+        ex = self.run({"558": self.track(1, 0, 500, 1500), "561": self.track(2, 10, 1000, 1300),
+                       "557": self.track(3, 9, 500, 3000)})
+        assert ex.events == [] and ex.detections == {}
+
+    def test_track_beside_the_lane_is_no_evidence(self):
+        beside = [Detection(d.t, d.frame, d.label, d.conf,
+                            (d.box[0] + 6000, d.box[1], d.box[2] + 6000, d.box[3]), d.track_id)
+                  for d in self.track(1, 0, 500, 1500)]
+        assert len(self.run({"558": beside, "561": self.track(2, 10, 1000, 1300)}).events) == 1

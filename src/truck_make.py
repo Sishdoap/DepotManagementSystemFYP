@@ -37,7 +37,8 @@ Design decisions, from the card and the other repo's predict.py:
   are used, as before. Checked on the 12 Aug hour (development data).
 - Only for vehicle types the card lists (`applies_to_types`: container
   carrier, tanker, box truck) — and for "unknown" type, since most unknowns
-  on the footage are container trucks. A light vehicle or "other" gets no
+  on the footage are container trucks, and for the reported class "truck"
+  (src.vehicle_type.truck_or_light). A light vehicle or "other" gets no
   make (None), not a guess.
 - The weights are checked against the card's sha256 on load.
 
@@ -58,7 +59,7 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
-from .vehicle_type import UNKNOWN, sha256_of
+from .vehicle_type import TRUCK, UNKNOWN, sha256_of
 
 MAKE_CAMERAS = ("561",)
 NOT_VISIBLE = "make_not_visible"
@@ -184,7 +185,7 @@ def fuse_make(frames: Iterable[FrameMake], vehicle_type: str, *, threshold: floa
     vehicle, other); a truck of applicable or unknown type that 561 never
     classified is UNKNOWN. Without any front frame all frames are averaged.
     """
-    if vehicle_type != UNKNOWN and vehicle_type not in set(applies_to):
+    if vehicle_type not in (UNKNOWN, TRUCK) and vehicle_type not in set(applies_to):
         return FusedMake(None)
     keep = set(cameras)
     frames = sorted((f for f in frames if f.camera in keep), key=lambda f: f.frame)

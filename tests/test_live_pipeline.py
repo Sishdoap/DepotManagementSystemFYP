@@ -73,7 +73,7 @@ def test_provisional_then_final(engine):
     rec.on_update(LiveUpdate(provisional=[e], detections=dets(e), in_view={event_id(e)}))
     rows = list_passes(engine)
     assert len(rows) == 1 and rows[0]["status"] == "provisional"
-    assert rows[0]["vehicle_type"] == "container_carrier" and rows[0]["codes"] == ()
+    assert rows[0]["vehicle_type"] == "truck" and rows[0]["codes"] == ()
     # crops so far go out for reading ahead, not as the final job
     assert [type(j).__name__ for j in jobs] == ["PrefetchJob"]
     assert [c.frame for c in jobs[0].crops] == [5]
@@ -265,3 +265,40 @@ def test_no_make_without_model_or_for_light_vehicles(engine):
     rec2.on_update(LiveUpdate(provisional=[e2], detections=dets(e2)))
     row = {r["pass_uid"]: r for r in list_passes(engine)}[event_id(e2)]
     assert row["vehicle_type"] == "light_vehicle" and row["make"] is None
+
+
+@pytest.mark.parametrize("height, want", [(300, "light_vehicle"), (1000, "truck")])
+def test_side_view_height_decides_the_type(engine, height, want):
+    rec = PassRecorder(engine, [].append, clock=lambda: 1.0, light_max_height={"557": 700.0})
+    e = event(1, 0)
+    add_types(rec, e)                                    # the model says container carrier
+    d = {(p.camera, p.track_id): [Detection(f * 0.25, f, "car", 0.9, (0, 0, 1300, height), p.track_id)
+                                  for f in (0, 5, 10)] for p in e.passes}
+    rec.on_update(LiveUpdate(provisional=[e], detections=d))
+    assert list_passes(engine)[0]["vehicle_type"] == want
+
+
+def test_faster_camera_votes_by_time_not_by_frame(engine):
+    from src.plates import VEHICLE, PlateRead
+    for i, (every, want) in enumerate([(None, "BQB7404"), ({"561": 2}, None)]):
+        rec = PassRecorder(engine, [].append, clock=lambda: 1.0, sample_every=every)
+        e = event(i + 1, i * 1000)
+        add_types(rec, e)
+        rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
+        reads = EventReads(plate_reads=[PlateRead("BQB7404", VEHICLE, 0.9, "561", f) for f in (0, 2)])
+        assert rec.on_reads(event_id(e), reads).plate == want
+
+
+def test_side_height_ignores_a_stray_tall_box_at_a_faster_rate(engine):
+    # four tall boxes in 0.3 s: more than the 3rd tallest covers at 10 fps
+    heights = [300] * 20 + [1000] * 4
+    for i, (every, want) in enumerate([(None, "truck"), ({"557": 2}, "light_vehicle")]):
+        rec = PassRecorder(engine, [].append, clock=lambda: 1.0, light_max_height={"557": 700.0},
+                           sample_every=every)
+        e = event(i + 1, i * 1000)
+        add_types(rec, e)
+        d = {(p.camera, p.track_id): [Detection(f * 0.1, f * 2, "car", 0.9, (0, 0, 1300, h), p.track_id)
+                                      for f, h in enumerate(heights)] for p in e.passes}
+        rec.on_update(LiveUpdate(provisional=[e], detections=d))
+        rows = {r["pass_uid"]: r for r in list_passes(engine)}
+        assert rows[event_id(e)]["vehicle_type"] == want

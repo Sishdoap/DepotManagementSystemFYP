@@ -21,10 +21,13 @@ itself lives in scripts/scan_trucks.py.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Iterable, Optional
+
+from .frame_rate import rate_of, scaled_count
 
 
 _VLC_NAME_RE = re.compile(
@@ -155,6 +158,31 @@ def group_by_track(detections: Iterable[Detection]) -> list[TruckPass]:
     return sorted(by_id.values(), key=lambda p: p.start)
 
 
+def in_entry_lane_now(det: Detection, config: "CameraConfig") -> bool:
+    """Is this one box a vehicle in the entry lane, near and big enough to be counted?
+
+    The lane, size and nearness limits of `pass_rejections` for a single
+    frame, used to choose the boxes drawn on the camera previews: without it
+    every parked car behind the lane is boxed. Display only.
+    """
+    return (config.in_lane(det) and det.longest_side >= config.min_box_px
+            and (config.min_bottom_px is None or det.box[3] >= config.min_bottom_px))
+
+
+def entry_progress(detections: list[Detection], config: "CameraConfig", ends: int = 3) -> float:
+    """Pixels the box centre advances in the entry direction (negative = the other way).
+
+    Median of the first and of the last `ends` boxes, so one jumping box at
+    either end of the track is not taken for movement. On a faster camera
+    (`config.rate`) more boxes are used, covering the same time.
+    """
+    ends = scaled_count(ends, config.rate)
+    axis, sign = DIRECTIONS[config.direction]
+    pos = [d.center[axis] for d in detections]
+    k = min(ends, max(1, len(pos) // 2))
+    return sign * (median(pos[-k:]) - median(pos[:k]))
+
+
 def pass_rejections(
     p: TruckPass,
     config: "CameraConfig",
@@ -220,6 +248,32 @@ def load_tracks_csv(path) -> dict[str, list[Detection]]:
                 track_id=int(r["track_id"]),
             ))
     return by_camera
+
+
+class TrackWriter:
+    """Writes tracked detections as they come, in the format load_tracks_csv reads.
+
+    With the tracks saved, event rules can be changed and checked in seconds
+    instead of decoding the hour again. Holds no plates or images.
+    """
+    FIELDS = ("camera", "track_id", "t", "frame", "label", "conf", "x1", "y1", "x2", "y2")
+
+    def __init__(self, path):
+        import csv
+
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "w", newline="")
+        self._csv = csv.writer(self._file)
+        self._csv.writerow(self.FIELDS)
+
+    def write(self, camera: str, detections: Iterable[Detection]) -> None:
+        for d in detections:
+            if d.track_id is not None:
+                self._csv.writerow([camera, d.track_id, round(d.t, 3), d.frame, d.label,
+                                    round(d.conf, 3), *(round(v, 1) for v in d.box)])
+
+    def close(self) -> None:
+        self._file.close()
 
 
 def crop_box(frame, box, pad_frac: float = 0.10):
@@ -300,6 +354,18 @@ class CameraConfig:
                    a track lasting at least `stationary_s` seconds whose
                    centre moves less than `stationary_px` is a parked
                    vehicle (None = no check).
+    moved_px       how far a pass on this camera must advance in the entry
+                   direction to show that the vehicle drove through (None =
+                   this camera gives no evidence). Used per event, not per
+                   pass: see src.events.drop_unmoved.
+    leaving_px     a track in the entry lane that goes this far against the
+                   entry direction shows a vehicle driving out through it
+                   (None = no evidence from this camera). Only for cameras
+                   looking down on the lane; see src.events.drop_leaving.
+    light_max_height_px
+                   on a side view, a vehicle whose box never gets this tall
+                   is a light vehicle, not a truck (None = no check); see
+                   src.vehicle_type.apply_height.
     anchor         "start" or "end": which end of a pass is compared with
                    the head camera when events are assembled. Side cameras
                    see a truck while it waits at the edge of the frame,
@@ -310,6 +376,8 @@ class CameraConfig:
     opens_events   False if an unmatched pass on this camera must be
                    dropped rather than open an event of its own (side
                    cameras).
+    rate           how much faster than 4 fps the camera is sampled; set by
+                   `at_frame_rate`, not in cameras.yaml.
     clock_offsets  seconds added to the filename start time so that video
                    time matches the clock burned into the frame, as a step
                    function: ((from video second, offset), ...), sorted.
@@ -327,10 +395,14 @@ class CameraConfig:
     min_bottom_px: Optional[float] = None
     stationary_s: Optional[float] = None
     stationary_px: float = 300.0
+    moved_px: Optional[float] = None
+    leaving_px: Optional[float] = None
+    light_max_height_px: Optional[float] = None
     anchor: str = "start"
     merge_gap_s: Optional[float] = None
     opens_events: bool = True
     clock_offsets: tuple[tuple[float, float], ...] = ((0.0, 0.0),)
+    rate: float = 1.0          # sampling rate relative to 4 fps (see at_frame_rate)
 
     def offset_at(self, seconds: float) -> float:
         """Clock offset in force `seconds` into the video."""
@@ -348,6 +420,19 @@ class CameraConfig:
 CLOCK_OFFSETS_FILE = "clock_offsets.yaml"
 
 
+def at_frame_rate(config: CameraConfig, sample_every: int) -> CameraConfig:
+    """`config` for a camera sampled every Nth frame: frame counts keep their duration."""
+    rate = rate_of(sample_every)
+    return replace(config, rate=rate, min_detections=scaled_count(config.min_detections, rate))
+
+
+def _has_own_recordings(videos_dir) -> bool:
+    """Does the folder hold files of our recorder (cam<port>_<date>_<time>)?"""
+    folder = Path(videos_dir).expanduser()
+    return folder.is_dir() and any(p.suffix.lower() in VIDEO_SUFFIXES and _CAM_NAME_RE.match(p.name)
+                                   for p in folder.iterdir())
+
+
 def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     """Read config/cameras.yaml into {camera id: CameraConfig}.
 
@@ -357,6 +442,13 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     `videos_dir` holds a `clock_offsets.yaml` (written by
     scripts/measure_clock_offsets.py --write), its offsets replace the
     configured ones: `{camera: offset}` or `{camera: [[from s, offset], ...]}`.
+
+    Files of our own recorder without a measured offset get zero, not the
+    12 Aug values: the recorder names every camera's file from the same PC
+    clock, so the cameras nearly agree with each other (burned-in clocks:
+    558/560/561 within 0.15 s on 23 Dec 13:00 and 0.7 s on 17 Nov 13:00; the
+    worst found is 559, 2 s off on 16 Nov 17:00). Until 25 Dec such a folder fell back to the 12 Aug
+    offsets, which moved the cameras up to 4 s against each other.
     """
     import yaml
 
@@ -366,6 +458,7 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     if videos_dir is not None and (Path(videos_dir).expanduser() / CLOCK_OFFSETS_FILE).exists():
         with open(Path(videos_dir).expanduser() / CLOCK_OFFSETS_FILE) as f:
             overrides = {str(k): v for k, v in (yaml.safe_load(f) or {}).items()}
+    own = videos_dir is not None and _has_own_recordings(videos_dir)
     configs = {}
     for camera, spec in (raw.get("cameras") or {}).items():
         camera = str(camera)
@@ -392,11 +485,16 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
             stationary_s=(float(spec["stationary_s"]) if spec.get("stationary_s") is not None
                           else None),
             stationary_px=float(spec.get("stationary_px", 300)),
+            moved_px=(float(spec["moved_px"]) if spec.get("moved_px") is not None else None),
+            leaving_px=(float(spec["leaving_px"]) if spec.get("leaving_px") is not None else None),
+            light_max_height_px=(float(spec["light_max_height_px"])
+                                 if spec.get("light_max_height_px") is not None else None),
             anchor=anchor,
             merge_gap_s=(float(spec["merge_gap_s"]) if spec.get("merge_gap_s") is not None
                          else None),
             opens_events=bool(spec.get("opens_events", True)),
-            clock_offsets=_parse_clock_offsets(overrides.get(camera, spec.get("clock_offset_s", 0))),
+            clock_offsets=_parse_clock_offsets(overrides.get(
+                camera, 0 if own else spec.get("clock_offset_s", 0))),
         )
     return configs
 

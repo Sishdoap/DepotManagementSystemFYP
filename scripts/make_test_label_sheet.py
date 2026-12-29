@@ -72,7 +72,7 @@ if str(root_dir) not in sys.path:
 import numpy as np
 
 from src.footage import find_recordings, load_camera_configs, parse_recording_name
-from src.vehicle_type import CLASSES as VEHICLE_CLASSES
+from src.vehicle_type import REPORTED_CLASSES, reported_class
 
 LABEL_COLUMNS = [
     "row", "hour", "pass_uid", "entry_time", "cameras", "added", "checked",
@@ -87,7 +87,7 @@ LABEL_COLUMNS = [
 EDITABLE = ["real_pass", "vehicle_type", "container_code", "size_type", "cargo_config",
             "code_legible", "make", "plate", "plate_legible", "trailer_plate", "notes"]
 REAL_PASS = ["yes", "no — not a vehicle", "no — outbound / not entering", "duplicate of another row"]
-VEHICLE_TYPES = list(VEHICLE_CLASSES)
+VEHICLE_TYPES = list(REPORTED_CLASSES)
 CARGO_CONFIGS = ["none", "1x20", "2x20", "1x40-45", "n/a"]
 LEGIBLE = ["yes", "partial", "no", "n/a"]
 MAKES = ["scania", "volvo", "hino", "other_make", "make_not_visible"]
@@ -108,7 +108,7 @@ LANE_BONUS = 0.15
 def hour_label(hour: str) -> str:
     """'2026-11-16_1300' -> '16 Nov 13:00'."""
     d = datetime.strptime(hour, "%Y-%m-%d_%H%M")
-    return d.strftime("%d Nov %H:%M")
+    return d.strftime("%d %b %H:%M")
 
 
 def load_passes(db_path: Path) -> list[dict]:
@@ -133,7 +133,7 @@ def prefilled_row(hour: str, n: int, p: dict) -> dict:
         entry_time=datetime.fromtimestamp(p["entry_time"]).strftime("%Y-%m-%d %H:%M:%S"),
         cameras=p["cameras"], added="no", checked="no",
         real_pass="yes",
-        vehicle_type=p["vehicle_type"] if p["vehicle_type"] in VEHICLE_TYPES else "",
+        vehicle_type=(t if (t := reported_class(p["vehicle_type"])) in VEHICLE_TYPES else ""),
         container_code=codes, size_type=p["size_type"] or "",
         make=p["make"] if p["make"] in MAKES else "",
         plate=p["plate"] or "", trailer_plate=p["trailer_plate"] or "",

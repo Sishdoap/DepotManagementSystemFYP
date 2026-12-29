@@ -347,3 +347,56 @@ class StreamFollower:
                 self.stalled = (self.clock() - last_frame).total_seconds() >= self.stall_s
                 self.sleep(wait)
                 wait = min(self.max_retry_s, wait * 2)
+
+
+class FrameMerger:
+    """Takes the next frames of several cameras in video-time order.
+
+    The main loop used to take one frame per camera per turn, which keeps the
+    cameras together only while all are sampled at the same rate: a camera at
+    10 fps would fall behind the others by 1.5 s every second of a replay.
+    Here the earliest waiting frame goes first, together with the frames of
+    other cameras less than half a 4 fps step (0.125 s) later, so cameras at
+    one rate still go through the detector as one batch.
+
+    Replaying, every open camera must have a frame waiting before one is
+    taken. Live, a camera without a frame is not waited for (it may have
+    stalled), so frames already here are never held up.
+    """
+
+    def __init__(self, queues: dict, done, *, wait_for_all: bool, window_s: float = 0.125):
+        self.queues, self.done = queues, done
+        self.wait_for_all, self.window_s = wait_for_all, window_s
+        self.open = set(queues)
+        self.heads: dict[str, SampledFrame] = {}
+
+    def drop(self, camera: str) -> None:
+        self.open.discard(camera)
+        self.heads.pop(camera, None)
+
+    def next_batch(self, timeout_s: float = 0.02) -> list[SampledFrame]:
+        """At most one frame per camera; [] if none is ready within about `timeout_s`."""
+        import queue
+
+        deadline = time.monotonic() + timeout_s
+        while True:
+            for cam in sorted(self.open - set(self.heads)):
+                try:
+                    sf = self.queues[cam].get_nowait()
+                except queue.Empty:
+                    continue
+                if sf is self.done:
+                    self.open.discard(cam)
+                else:
+                    self.heads[cam] = sf
+            if self.heads and (not self.wait_for_all or self.open <= set(self.heads)):
+                break
+            if not self.open or time.monotonic() >= deadline:
+                return []
+            time.sleep(0.002)
+        limit = min(sf.t for sf in self.heads.values()) + self.window_s
+        return [self.heads.pop(c) for c in sorted(self.heads) if self.heads[c].t < limit]
+
+    @property
+    def finished(self) -> bool:
+        return not self.open and not self.heads

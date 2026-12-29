@@ -38,8 +38,8 @@ Clock offsets: live recordings are stamped with the PC clock, measured
 within 1 s of the camera overlay (13 Nov), so live mode uses zero offsets
 unless --offsets-from points at an hour folder with a measured
 clock_offsets.yaml. --replay of one hour uses that hour's clock_offsets.yaml
-when present; a multi-hour replay uses zero offsets like live mode (or
---offsets-from).
+when present and zero offsets otherwise (load_camera_configs); a multi-hour
+replay uses zero offsets like live mode (or --offsets-from).
 
 For the dashboard (scripts/depot_dashboard.py) it also writes, under
 --live-dir: a preview of each camera about once a second with the tracked
@@ -83,7 +83,10 @@ root_dir = current_dir.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src.footage import find_recordings, load_camera_configs  # noqa: E402
+from src.footage import (  # noqa: E402
+    TrackWriter, at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs,
+)
+from src.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates  # noqa: E402
 
 DONE = object()
 
@@ -184,6 +187,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--imgsz", type=int, default=1280)
     parser.add_argument("--conf", type=float, default=0.1)
     parser.add_argument("--sample-every", type=int, default=5, help="Every Nth frame (20 fps / 5 = 4 fps).")
+    parser.add_argument("--camera-sample-every", nargs="+", default=None, metavar="CAM=N",
+                        help="Every Nth frame on single cameras, e.g. 561=2 (10 fps). Rules that count "
+                             "frames keep their meaning in seconds (src/frame_rate.py).")
     parser.add_argument("--frames-per-camera", type=int, default=60,
                         help="OCR frame budget per camera per truck; 0 = all.")
     parser.add_argument("--det-max-side", type=int, default=1920)
@@ -210,6 +216,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-crops", default=None,
                         help="Keep each final pass's crops (+ crops.json) under this folder for "
                              "reading again later (scripts/reread_test_passes.py); results unchanged.")
+    parser.add_argument("--save-tracks", default=None,
+                        help="Also write every tracked box to this CSV (format of "
+                             "scripts/track_trucks.py), to check event rules without decoding again.")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
     return parser
@@ -223,7 +232,7 @@ def main():
     from src.db import init_schema, list_passes, make_engine
     from src.live_events import LiveEventAssembler
     from src.live_pipeline import PassRecorder
-    from src.live_source import CameraFollower, StreamFollower, camera_files, replay_files
+    from src.live_source import CameraFollower, FrameMerger, StreamFollower, camera_files, replay_files
     from src.recording import load_stream_urls
     from src.live_tracking import (CropSpool, MultiCameraTracker, UltralyticsDetector, frame_makes,
                                    frame_types, type_crops)
@@ -261,10 +270,17 @@ def main():
             sys.exit(f"No RTSP_CAM_ lines in {args.env}")
     cameras = [c for c, cfg in configs.items() if cfg.role != "ignore"
                and (not replay or c in files) and (not urls or c in urls)]
+    try:
+        every = parse_camera_rates(args.camera_sample_every, cameras, args.sample_every)
+    except ValueError as e:
+        sys.exit(f"--camera-sample-every: {e}")
+    configs = {c: at_frame_rate(cfg, every[c]) if c in every else cfg for c, cfg in configs.items()}
+    other_rate = {c: n for c, n in every.items() if n != BASE_SAMPLE_EVERY}
     roles = {c: configs[c].role for c in configs}
     source = ("Replaying " + str(hour) if replay
               else "Live from the camera streams" if urls else "Live from " + args.root)
     print(f"{source}: cameras {', '.join(cameras)}", flush=True)
+    print("Frames per second: " + ", ".join(f"{c} {20 / every[c]:g}" for c in cameras), flush=True)
 
     engine = make_engine(args.db)
     init_schema(engine)
@@ -282,7 +298,9 @@ def main():
     print(f"Plates: {args.plate_mode}" + (f" ({args.plate_weights})" if args.plate_mode != "ocr" else "")
           + (f" on cameras {', '.join(args.plate_cameras)} only" if args.plate_cameras else ""), flush=True)
 
-    tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf))
+    track_writer = TrackWriter(args.save_tracks) if args.save_tracks else None
+    tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf),
+                                 sample_every=other_rate)
     classifier = UltralyticsVehicleTypeClassifier()
     make_model = None
     if not args.no_make:
@@ -301,7 +319,10 @@ def main():
 
     recorder = PassRecorder(engine, jobs.put, source="replay" if replay else "live",
                             thumbnail=save_thumbnail, make_model=make_model,
-                            prefetch=not args.no_prefetch)
+                            prefetch=not args.no_prefetch,
+                            light_max_height={c: k.light_max_height_px for c, k in configs.items()
+                                              if k.light_max_height_px is not None},
+                            sample_every=other_rate)
 
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -309,7 +330,7 @@ def main():
     followers, queues, threads = {}, {}, []
     for cam in cameras:
         if urls:
-            f = StreamFollower(cam, urls[cam], sample_every=args.sample_every)
+            f = StreamFollower(cam, urls[cam], sample_every=every[cam])
             followers[cam], queues[cam] = f, queue.Queue(maxsize=4)
             th = threading.Thread(target=decode, args=(f, queues[cam], stop), daemon=True)
             th.start()
@@ -320,7 +341,7 @@ def main():
             current = camera_files(args.root, cam)
             if current:
                 skip = max(0.0, (datetime.now() - current[-1][0].started_at).total_seconds() - 30)
-        f = CameraFollower(args.root, cam, live=not replay, sample_every=args.sample_every,
+        f = CameraFollower(args.root, cam, live=not replay, sample_every=every[cam],
                            files=files[cam] if replay else None, skip_s=skip)
         followers[cam], queues[cam] = f, queue.Queue(maxsize=4)
         th = threading.Thread(target=decode, args=(f, queues[cam], stop), daemon=True)
@@ -329,7 +350,7 @@ def main():
 
     # The assembler needs each camera's reference recording, known once its follower has opened it.
     assembler = None
-    open_cams = set(cameras)
+    merger = FrameMerger(queues, DONE, wait_for_all=replay)
     latest_t: dict[str, float] = {}
     frames_done, ocr_done, t_start = Counter(), 0, time.time()
     next_update = next_status = next_heartbeat = 0.0
@@ -355,18 +376,11 @@ def main():
                 continue
             return
 
-    while open_cams and not stop.is_set():
+    while not merger.finished and not stop.is_set():
         batch = []
-        for cam in list(open_cams):
-            try:
-                sf = queues[cam].get(timeout=0.02)
-            except queue.Empty:
-                continue
-            if sf is DONE:
-                open_cams.discard(cam)
-                continue
+        for sf in merger.next_batch():
             if args.max_minutes and sf.t > args.max_minutes * 60:
-                followers[cam].stop()
+                followers[sf.camera].stop()
                 continue
             batch.append(sf)
         for cam, f in followers.items():
@@ -391,7 +405,7 @@ def main():
                   f"going on without them", flush=True)
             for c in dead:
                 followers[c].stop()
-                open_cams.discard(c)
+                merger.drop(c)
                 pending_frames.pop(c, None)
             cameras = [c for c in cameras if c not in dead]
         if assembler is None and cameras and all(followers[c].reference for c in cameras):
@@ -399,6 +413,9 @@ def main():
             assembler = LiveEventAssembler({c: configs[c] for c in cameras},
                                            {c: followers[c].reference for c in cameras})
         out = tracker.step(batch)
+        if track_writer is not None:
+            for sf in batch:
+                track_writer.write(sf.camera, out.get(sf.camera, []))
         for sf in batch:
             dets = out.get(sf.camera, [])
             latest_t[sf.camera] = sf.t
@@ -418,7 +435,8 @@ def main():
                 next_preview[sf.camera] = time.time() + args.preview_every_s
                 wall = assembler.wall(sf.camera, sf.t) if assembler else None
                 write_camera_preview(sf.camera, sf.image,
-                                     [(*d.box, f"#{d.track_id}") for d in dets],
+                                     [(*d.box, f"#{d.track_id}") for d in dets
+                                      if in_entry_lane_now(d, configs[sf.camera])],
                                      live_dir=live_dir,
                                      label=f"{sf.camera}  {wall:%H:%M:%S}" if wall else sf.camera)
             if assembler is None:
@@ -455,6 +473,8 @@ def main():
                   f"done {ocr_done}", flush=True)
 
     stop.set()
+    if track_writer is not None:
+        track_writer.close()
     for f in followers.values():
         f.stop()
     if replay and assembler is not None:

@@ -24,6 +24,8 @@ T0 = datetime(2026, 11, 13, 11, 39, 2)
     ("light_vehicle", (), None, LIGHT),
     ("box_truck", (), None, MEDIUM),
     ("tanker", (), None, HEAVY),
+    ("truck", (), None, MEDIUM),                       # reported class, as container carrier
+    ("truck", (A,), "45G1", HEAVY),
     ("container_carrier", (), None, MEDIUM),           # bobtail / empty chassis
     ("container_carrier", (A,), "22G1", MEDIUM),
     ("container_carrier", (A,), "45G1", HEAVY),
@@ -69,3 +71,15 @@ def test_refresh_codes_after_shared_code_resolution():
     assert p.codes == (A,) and p.capacity_class == MEDIUM
     assert p.notes[0].startswith("code: dropped second container")
     assert not refresh_codes(p, code)
+
+
+def test_trailer_plate_or_checked_code_makes_a_light_vehicle_a_truck():
+    light = FusedType("light_vehicle", 0.2)
+    kw = dict(vtype=light)
+    assert build_profile("u", T0, T0, ("560",), **kw).vehicle_type == "light_vehicle"
+    p = build_profile("u", T0, T0, ("560",), trailer=FusedPlate("TBF7421", 3), **kw)
+    assert p.vehicle_type == "truck" and p.capacity_class == MEDIUM
+    assert any(n.startswith("type: ") for n in p.notes)
+    for status, want in (("verified", "truck"), ("recovered", "truck"), ("inferred", "light_vehicle")):
+        code = FusedRead(A, status, size_type="22G1", codes=(A,))
+        assert build_profile("u", T0, T0, ("560",), code=code, **kw).vehicle_type == want

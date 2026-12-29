@@ -16,7 +16,8 @@ if str(root_dir) not in sys.path:
 
 from src.vehicle_type import (
     CLASSES, UNKNOWN, FrameType, UltralyticsVehicleTypeClassifier, fuse_vehicle_type,
-    label_to_class, load_frame_types, sha256_of, single_frame_type,
+    label_to_class, load_frame_types, reported_class, sha256_of, single_frame_type,
+    truck_or_light, vehicle_height, apply_height,
 )
 
 
@@ -28,6 +29,33 @@ def probs(**kw):
 
 def ft(camera, frame, box_px=1000, **kw):
     return FrameType(camera, frame, probs(**kw), box_px)
+
+
+class TestTruckOrLight:
+    def test_split_truck_classes_add_up_to_truck(self):
+        five = fuse_vehicle_type([ft("561", 0, container_carrier=0.4, box_truck=0.3, other=0.2,
+                                     light_vehicle=0.1)])
+        assert five.vehicle_type == UNKNOWN
+        two = truck_or_light(five)
+        assert two.vehicle_type == "truck" and two.conf == pytest.approx(0.9)
+        assert two.mean == five.mean and two.frames == 1 and two.cameras == ("561",)
+
+    def test_light_vehicle_stays_light(self):
+        two = truck_or_light(fuse_vehicle_type([ft("557", 0, light_vehicle=0.8, other=0.2)]))
+        assert two.vehicle_type == "light_vehicle" and two.conf == pytest.approx(0.8)
+
+    def test_close_call_and_no_frames_are_unknown(self):
+        two = truck_or_light(fuse_vehicle_type([ft("557", 0, light_vehicle=0.55, tanker=0.45)]))
+        assert two.vehicle_type == UNKNOWN and two.top == "light_vehicle"
+        assert truck_or_light(fuse_vehicle_type([])).vehicle_type == UNKNOWN
+
+    def test_reported_class_of_old_labels(self):
+        for name in ("container_carrier", "container_truck", "tanker", "box_lorry", "other", "truck"):
+            assert reported_class(name) == "truck"
+        assert reported_class("Light_Vehicle") == "light_vehicle"
+        assert reported_class("unknown") == UNKNOWN and reported_class(None) == ""
+        with pytest.raises(ValueError):
+            reported_class("bicycle")
 
 
 class TestLabels:
@@ -148,3 +176,21 @@ class TestClassifier:
         clf = UltralyticsVehicleTypeClassifier.__new__(UltralyticsVehicleTypeClassifier)
         with pytest.raises(ValueError):
             clf.predict(np.zeros((0, 0, 3), dtype=np.uint8))
+
+
+class TestHeight:
+    def test_nth_tallest_box(self):
+        boxes = [(0, 0, 10, h) for h in (300, 1400, 400, 380)]
+        assert vehicle_height(boxes) == 380           # the 1400 px box is a stray
+        assert vehicle_height(boxes[:1]) == 300 and vehicle_height([]) is None
+
+    def test_height_overrules_the_model(self):
+        fused = truck_or_light(fuse_vehicle_type([ft("557", 0, container_carrier=0.9, light_vehicle=0.1)]))
+        out = apply_height(fused, 400, 700)
+        assert out.vehicle_type == "light_vehicle" and out.conf == pytest.approx(0.1)
+        unknown = truck_or_light(fuse_vehicle_type([ft("557", 0, light_vehicle=0.5, other=0.5)]))
+        assert apply_height(unknown, 1400, 700).vehicle_type == "truck"
+
+    def test_no_side_view_keeps_the_model(self):
+        fused = truck_or_light(fuse_vehicle_type([ft("561", 0, tanker=1.0)]))
+        assert apply_height(fused, None, 700) is fused

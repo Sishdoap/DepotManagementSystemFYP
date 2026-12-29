@@ -363,3 +363,32 @@ class TestTruckPasses:
         with pytest.raises(ValueError):
             upsert_pass(engine, self.profile(), status="done", source="live")
         upsert_pass(engine, self.profile(), status="reading", source="live")
+
+
+class TestReadonlyEngine:
+    def test_reads_but_never_writes(self, tmp_path):
+        from sqlalchemy import select
+        from sqlalchemy.exc import OperationalError
+        from src.db import events, make_readonly_engine
+
+        path = tmp_path / "sim.db"
+        rw = make_engine(f"sqlite:///{path}")
+        init_schema(rw)
+        insert_event(rw, plate="WX1234", arrived_at=1000.0)
+
+        ro = make_readonly_engine(path)
+        with ro.connect() as conn:
+            assert conn.execute(select(events.c.plate)).scalar() == "WX1234"
+        with pytest.raises(OperationalError):
+            insert_event(ro, plate="X", arrived_at=1.0)
+        # the writer is unaffected and the row count unchanged
+        insert_event(rw, plate="WX5678", arrived_at=1001.0)
+        assert len(list_waiting(ro)) == 2
+        ro.dispose()
+        rw.dispose()
+
+    def test_missing_file_is_an_error_not_a_new_db(self, tmp_path):
+        from src.db import make_readonly_engine
+        with pytest.raises(FileNotFoundError):
+            make_readonly_engine(tmp_path / "nope.db")
+        assert not (tmp_path / "nope.db").exists()

@@ -99,28 +99,28 @@ def fetch_recent_containers(engine, limit=20) -> pd.DataFrame:
 
 def fetch_throughput_summary(engine, sim_now: float, window_seconds=600) -> pd.DataFrame:
     cutoff = sim_now - window_seconds
-    sql = f"""
+    sql = """
         SELECT gate_id, SUM(trucks_served) AS trucks, AVG(mean_service_time) AS avg_service
         FROM gate_throughput
-        WHERE window_start >= {cutoff}
+        WHERE window_start >= :cutoff
         GROUP BY gate_id
         ORDER BY gate_id
     """
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"cutoff": cutoff})
     return df
 
 
 def fetch_throughput_history(engine, sim_now: float, minutes=30) -> pd.DataFrame:
     cutoff = sim_now - minutes * 60
-    sql = f"""
+    sql = """
         SELECT window_start, gate_id, trucks_served
         FROM gate_throughput
-        WHERE window_start >= {cutoff}
+        WHERE window_start >= :cutoff
         ORDER BY window_start
     """
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"cutoff": cutoff})
     if not df.empty:
         # window_start is sim seconds since sim start, not unix time.
         # Convert to a relative "minutes ago" axis for display.
@@ -135,14 +135,14 @@ def fetch_avg_wait_recent(engine, sim_now: float, window_seconds: int = 600) -> 
     in the queue have wait times that grow every second.
     """
     cutoff = sim_now - window_seconds
-    sql = f"""
+    sql = """
         SELECT AVG(assigned_at - arrived_at) AS avg_wait
         FROM events
         WHERE departed_at IS NOT NULL
-          AND departed_at >= {cutoff}
+          AND departed_at >= :cutoff
     """
     with engine.begin() as conn:
-        row = conn.execute(text(sql)).first()
+        row = conn.execute(text(sql), {"cutoff": cutoff}).first()
     return float(row.avg_wait) if row and row.avg_wait is not None else None
 
 

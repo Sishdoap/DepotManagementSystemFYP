@@ -217,6 +217,27 @@ def make_engine(url: str | None = None, echo: bool = False) -> Engine:
     return engine
 
 
+def make_readonly_engine(path: str | os.PathLike) -> Engine:
+    """Open an existing SQLite file for reading only (the web UI, src/ui_server.py).
+
+    Unlike make_engine this never writes: no journal-mode change, no schema
+    creation, and SQLite itself refuses INSERT/UPDATE (mode=ro). A UI bug can
+    therefore never damage the pipeline's or the simulator's database, and
+    reading works while they write (both use WAL). A missing file raises
+    FileNotFoundError instead of silently creating an empty database.
+    """
+    from pathlib import Path
+
+    p = Path(path).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"no database at {p}")
+    return create_engine(
+        f"sqlite:///file:{p.as_posix()}?mode=ro&uri=true",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+
+
 def init_schema(engine: Engine) -> None:
     """Create all tables if they don't exist. Idempotent."""
     metadata.create_all(engine)

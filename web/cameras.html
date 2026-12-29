@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cameras · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="cameras">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html">Overview</a>
+      <a href="cameras.html" aria-current="page">Cameras</a>
+      <a href="trucks.html">Trucks</a>
+      <a href="gates.html">Gates</a>
+      <a href="about.html">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <div id="notice" class="notice hidden" role="status"></div>
+    <section>
+      <h2>Entry checkpoint cameras</h2>
+      <p class="lead">Latest frame from the pipeline with its tracked vehicles boxed, every ~2 s.
+        Live video comes in a later step.</p>
+      <div class="grid cams" id="cams"></div>
+    </section>
+    <section>
+      <h2>In view now</h2>
+      <div id="inview"></div>
+    </section>
+  </main>
+  <footer>Camera 556 (roof) is recorded but not used by the pipeline.</footer>
+</body>
+</html>

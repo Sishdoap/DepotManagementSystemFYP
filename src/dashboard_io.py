@@ -157,6 +157,37 @@ def write_pass_thumbnail(pass_uid: str, camera: str, crop_bgr: np.ndarray, *,
     return path
 
 
+def evidence_path(pass_uid: str, slot: str, *, whole: bool = False,
+                  live_dir: Path | str = DEFAULT_LIVE_DIR) -> Path:
+    """Close-up (or whole picture) a value was read from; slots: src.read_evidence.SLOTS."""
+    return Path(live_dir) / "evidence" / f"{pass_uid}_{slot}{'_whole' if whole else ''}.jpg"
+
+
+def write_pass_evidence(pass_uid: str, items, *, live_dir: Path | str = DEFAULT_LIVE_DIR,
+                        load=None) -> dict:
+    """Save the pictures a truck's values were read from (`items`: src.read_evidence.Evidence).
+
+    `<uid>.json` is written last and names the value each picture belongs to, so
+    a reader can leave out a picture whose value has since been dropped (a second
+    container given to the neighbouring truck). Plates are in these files:
+    personal data, like the pictures. Returns what was saved."""
+    import json
+    import cv2
+    from .read_evidence import render
+    saved = {}
+    for ev in items:
+        img = (load or cv2.imread)(ev.path)
+        if img is None:
+            continue
+        close, whole = render(img, ev)
+        _atomic_write(evidence_path(pass_uid, ev.slot, live_dir=live_dir), _jpeg(close, 1200, 92))
+        _atomic_write(evidence_path(pass_uid, ev.slot, whole=True, live_dir=live_dir),
+                      _jpeg(whole, 2400, 85))
+        saved[ev.slot] = {"value": ev.value, "camera": ev.camera, "frames": ev.frames}
+    _atomic_write(Path(live_dir) / "evidence" / f"{pass_uid}.json", json.dumps(saved).encode())
+    return saved
+
+
 def write_status(status: dict, *, live_dir: Path | str = DEFAULT_LIVE_DIR) -> None:
     """The live pipeline's heartbeat (mode, video time, lag, OCR queue) as JSON."""
     import json

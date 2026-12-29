@@ -28,6 +28,9 @@ the database (src/db.py truck_passes):
   Container codes are then checked against the trucks finalised within
   the last few minutes (src.fusion.resolve_shared_codes); a neighbour
   whose codes change is rewritten too.
+- The values being final, `evidence(uid, items)` gets the frame each code and
+  plate was read from (src.read_evidence) for the card, and only then
+  `discard(crops)` deletes the truck's crops.
 
 Truck make (src.truck_make), when a make classifier is given, comes from
 camera 561's frames the same way (`add_makes`) and is fused per truck once
@@ -53,6 +56,7 @@ from .fusion import FusedRead, resolve_shared_codes
 from .live_events import LiveUpdate, event_id
 from .live_ocr import EventReads, SpooledCrop, fuse_event
 from .profiles import VehicleProfile, build_profile, refresh_codes
+from .read_evidence import Evidence, choose_evidence
 from .truck_make import MAKE_CAMERAS, FrameMake, FusedMake, TruckMakeClassifier, fuse_make
 from .vehicle_type import (
     FrameType, apply_height, fuse_vehicle_type, truck_or_light, vehicle_height,
@@ -79,6 +83,7 @@ class _Final:
     profile: VehicleProfile
     code: FusedRead = field(default_factory=lambda: FusedRead(None, "failed"))
     make: Optional[FusedMake] = None
+    crops: list[SpooledCrop] = field(default_factory=list)   # until its reads are back
 
 
 class PassRecorder:
@@ -88,7 +93,9 @@ class PassRecorder:
                  thumbnail: Optional[Callable[[str, SpooledCrop], None]] = None,
                  make_model: Optional[TruckMakeClassifier] = None, prefetch: bool = True,
                  light_max_height: Optional[dict[str, float]] = None,
-                 sample_every: Optional[dict[str, int]] = None):
+                 sample_every: Optional[dict[str, int]] = None,
+                 evidence: Optional[Callable[[str, list[Evidence]], None]] = None,
+                 discard: Optional[Callable[[list[SpooledCrop]], None]] = None):
         import time
         # camera -> every Nth frame, for cameras not at 4 fps (src.frame_rate)
         self.sample_every = dict(sample_every or {})
@@ -105,6 +112,8 @@ class PassRecorder:
         self.keep_s = keep_s
         self.clock = clock or time.time
         self.thumbnail = thumbnail
+        self.evidence = evidence                      # saves the pictures the values were read from
+        self.discard = discard                        # deletes a truck's crops once it is done
         self.types: dict[tuple[str, int], dict[int, FrameType]] = defaultdict(dict)
         self.crops: dict[tuple[str, int], list[SpooledCrop]] = defaultdict(list)
         self.provisional: dict[str, VehicleProfile] = {}
@@ -218,6 +227,7 @@ class PassRecorder:
             if self.thumbnail is not None:
                 for c in thumbnails(crops, fm).values():   # saved before OCR deletes the crops
                     self.thumbnail(uid, c)
+            self.finals[uid].crops = crops
             self.submit(OcrJob(uid, crops))
         for uid in [u for u in self.provisional if u not in seen]:
             del self.provisional[uid]                 # re-assembled differently
@@ -249,6 +259,12 @@ class PassRecorder:
             changed = refresh_codes(x.profile, x.code)
             if u == pass_uid or changed:
                 self._write(x.profile, "final", x.event)
+        if self.evidence is not None:                 # before the crops go; the values are decided now
+            self.evidence(pass_uid, choose_evidence(f.profile.codes, f.profile.plate,
+                                                    f.profile.trailer_plate, reads, f.crops))
+        if self.discard is not None:
+            self.discard(f.crops)
+        f.crops = []
         self._prune()
         return f.profile
 

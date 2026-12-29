@@ -43,7 +43,8 @@ replay uses zero offsets like live mode (or --offsets-from).
 
 For the dashboard (scripts/depot_dashboard.py) it also writes, under
 --live-dir: a preview of each camera about once a second with the tracked
-boxes, a thumbnail per camera of every finished truck, and a status file.
+boxes, a thumbnail per camera of every finished truck, the pictures its codes
+and plates were read from (src.read_evidence), and a status file.
 `--replay <hour> --speed 1` plays a recorded hour at real-time pace — the
 demo fallback when the streams are down.
 
@@ -97,7 +98,6 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
     """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
     event (OcrJob, always first), send the reads back (src.live_ocr.OcrService).
     With plate_mode detector/both the plate detector runs here too."""
-    import os
     # Ctrl-C / SIGTERM reach the whole process group; the main process ends
     # this one by sending None after the last job.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -131,14 +131,9 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
         if done is None:
             continue                                  # one crop read ahead
         job, reads, err = done
+        if keep_crops:                                # before the reads go back: the main
+            keep_job_crops(job.pass_uid, job.crops, keep_crops)   # process then deletes the crops
         results.put((job.pass_uid, reads, err or f"{time.time() - t0:.0f} s"))
-        if keep_crops:
-            keep_job_crops(job.pass_uid, job.crops, keep_crops)
-        for c in job.crops:
-            try:
-                os.remove(c.path)
-            except OSError:
-                pass
 
 
 def decode(follower, q, stop):
@@ -228,7 +223,8 @@ def main():
     args = build_parser().parse_args()
 
     import cv2
-    from src.dashboard_io import write_camera_preview, write_pass_thumbnail, write_status
+    from src.dashboard_io import (write_camera_preview, write_pass_evidence, write_pass_thumbnail,
+                                  write_status)
     from src.db import init_schema, list_passes, make_engine
     from src.live_events import LiveEventAssembler
     from src.live_pipeline import PassRecorder
@@ -317,12 +313,18 @@ def main():
         if img is not None:
             write_pass_thumbnail(uid, crop.camera, img, live_dir=live_dir)
 
+    def save_evidence(uid, items):
+        try:
+            write_pass_evidence(uid, items, live_dir=live_dir)
+        except (OSError, ValueError, cv2.error) as e:  # a picture must not cost the truck's result
+            print(f"  no evidence pictures for {uid}: {type(e).__name__}", flush=True)
+
     recorder = PassRecorder(engine, jobs.put, source="replay" if replay else "live",
                             thumbnail=save_thumbnail, make_model=make_model,
                             prefetch=not args.no_prefetch,
                             light_max_height={c: k.light_max_height_px for c, k in configs.items()
                                               if k.light_max_height_px is not None},
-                            sample_every=other_rate)
+                            sample_every=other_rate, evidence=save_evidence, discard=spool.remove)
 
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())

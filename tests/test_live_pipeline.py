@@ -302,3 +302,21 @@ def test_side_height_ignores_a_stray_tall_box_at_a_faster_rate(engine):
         rec.on_update(LiveUpdate(provisional=[e], detections=d))
         rows = {r["pass_uid"]: r for r in list_passes(engine)}
         assert rows[event_id(e)]["vehicle_type"] == want
+
+
+def test_evidence_is_saved_before_the_crops_are_deleted(engine):
+    order = []
+    rec = PassRecorder(engine, lambda job: None, source="replay", clock=lambda: 1.0,
+                       evidence=lambda uid, items: order.append(
+                           ("evidence", uid, [(i.slot, i.value, i.path) for i in items])),
+                       discard=lambda crops: order.append(("discard", [c.path for c in crops])))
+    e = event(1, 0)
+    add_types(rec, e)
+    rec.add_crop(SpooledCrop("557", 1, 5, 1.25, (0, 0, 800, 300), (0, 0), "/x.jpg"))
+    rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
+    assert order == []
+    reads = EventReads()
+    for f in (5, 6):
+        reads.code_reads[("557", f)] = [FrameRead("557", f, "verified", A, "45G1")]
+    rec.on_reads(event_id(e), reads)
+    assert order == [("evidence", event_id(e), [("code1", A, "/x.jpg")]), ("discard", ["/x.jpg"])]

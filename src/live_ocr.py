@@ -50,6 +50,7 @@ import numpy as np
 from .frame_rate import independent_reads
 from .fusion import STATUS_RANK, FrameRead, FusedRead, MultiContainerFuser, best_reading
 from .plates import TRAILER, VEHICLE, FusedPlate, Fragment, PlateRead, fuse_plates, plates_in_frame
+from .read_evidence import code_region
 
 CODE_ROLES = ("side", "codes", "backup")
 PLATE_ROLES = ("cab", "side", "codes")
@@ -183,7 +184,8 @@ def read_crop(reader: TextReader, crop_rgb: np.ndarray, crop: SpooledCrop, *,
                 camera=crop.camera, frame=crop.frame, status=r.status, code=r.code or None,
                 size_type=r.size_type or None, edits=r.edits,
                 conf=round(sum(confs) / len(confs), 3) if confs else 0.0,
-                rotation=rot, box_px=crop.longest_side))
+                rotation=rot, box_px=crop.longest_side,
+                text_box=code_region(boxes, r.code) if r.code else None))
     return frame_reads, plate_reads
 
 

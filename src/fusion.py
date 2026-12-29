@@ -69,6 +69,8 @@ class FrameRead:
     conf: float = 0.0
     rotation: int = 0
     box_px: float = 0.0              # longest side of the truck box (frame size proxy)
+    # where the code is, pixels of the turned crop; for the card's picture only (src.read_evidence)
+    text_box: Optional[tuple[float, float, float, float]] = None
 
 
 def load_frame_reads(path) -> dict[tuple[int, str, int], list[FrameRead]]:

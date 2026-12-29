@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="about">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html">Overview</a>
+      <a href="cameras.html">Cameras</a>
+      <a href="trucks.html">Trucks</a>
+      <a href="gates.html">Gates</a>
+      <a href="about.html" aria-current="page">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main class="prose">
+    <h1>About this view</h1>
+    <p>University of Malaya final year project: identifying trucks and their ISO 6346 container codes on depot
+      CCTV, building a profile of each truck, and allocating simulated gates with an Unstrict FIFO router.
+      This page set only <b>reads</b> what the pipeline and the simulator write; it never changes them and
+      never connects to the cameras.</p>
+
+    <h2>Where the data comes from</h2>
+    <ul>
+      <li><b>Overview, Cameras, Trucks</b>: the live pipeline (<code>scripts/run_live.py</code>) following the
+        camera streams, or replaying a recorded hour. The status line says which.</li>
+      <li><b>Gates</b>: the gate simulator (<code>scripts/run_realtime_sim.py</code>).</li>
+    </ul>
+
+    <h2>Assumptions</h2>
+    <ul>
+      <li>The depot cameras are treated as the <b>entry identification checkpoint</b>. Gates A, B and C are
+        <b>simulated</b>; there is no gate camera.</li>
+      <li>Simulated service times (assumptions, not measured at the depot):
+        <table>
+          <thead><tr><th>Gate</th><th>Live demo simulator</th><th>Evaluation runs</th></tr></thead>
+          <tbody>
+            <tr><td>A</td><td>90 s (± 15)</td><td>180 s</td></tr>
+            <tr><td>B</td><td>60 s (± 10)</td><td>90 s</td></tr>
+            <tr><td>C</td><td>45 s (± 8)</td><td>30 s</td></tr>
+          </tbody>
+        </table>
+      </li>
+      <li>Real trucks from the cameras are not yet passed to the router, so the Gates page shows simulated trucks only.</li>
+    </ul>
+
+    <h2>Reading the results</h2>
+    <table>
+      <thead><tr><th>Code status</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><span class="pill st-verified">verified</span></td><td>Read, and the ISO 6346 check digit confirms it.</td></tr>
+        <tr><td><span class="pill st-recovered">recovered</span></td><td>Some characters were corrected; the check digit then confirms it.</td></tr>
+        <tr><td><span class="pill st-inferred">inferred</span></td><td>The check digit was computed, not read. Shown, but <b>not confirmed</b>.</td></tr>
+        <tr><td><span class="pill st-failed">no code</span></td><td>No valid code was established.</td></tr>
+      </tbody>
+    </table>
+    <p>Each truck card shows how many frames supported its code. Codes fused from several frames and cameras are
+      more reliable than a single frame; the report gives raw and recovered accuracy, and single-frame and fused
+      accuracy, separately.</p>
+
+    <h2>Privacy</h2>
+    <p>Vehicle plates are personal data. The server masks them (for example <span class="mono">BQB•••4</span>)
+      unless it was started with <code>--show-plates</code>. Keep them masked for screenshots in the report.</p>
+
+    <h2>Server</h2>
+    <p id="serverinfo" class="mono"></p>
+  </main>
+</body>
+</html>

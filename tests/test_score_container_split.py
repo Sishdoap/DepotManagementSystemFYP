@@ -8,7 +8,7 @@ for p in (root_dir, root_dir / "scripts"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from make_container_label_sheet import by_movement, page, view_times
+from make_container_label_sheet import by_movement, file_at, page, started_at, view_times
 from score_container_split import (PRESENT, SPLIT, adopt, compare, fully_labelled, gives_wrong_code,
                                    hour_set, section)
 from src.fusion import FusedRead
@@ -90,3 +90,9 @@ def test_page_cannot_be_broken_by_its_data():
 def test_whole_views_never_come_before_the_entry():
     assert view_times(100.0, 101.0) == [100.0, 105.0, 111.0, 117.0]
     assert view_times(100.0, 200.0) == [100.0, 192.0, 198.0, 204.0, 210.0, 216.0]
+
+
+def test_the_file_after_a_recorder_restart_is_used():
+    a, b = Path("cam557_2026-12-22_18-00-02.mkv"), Path("cam557_2026-12-22_18-07-51.mkv")
+    t = started_at(b)
+    assert [file_at([a, b], x) for x in (t - 500, t - 1, t, t + 60)] == [a, a, b, b]

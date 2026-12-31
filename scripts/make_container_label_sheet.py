@@ -98,21 +98,34 @@ def view_times(entry: float, end: float) -> list[float]:
     return [entry] + [end + d for d in VIEW_TIMES if end + d > entry]
 
 
-def save_views(row_id: str, entry: float, end: float, recordings: dict, started: dict, out_dir: Path) -> list:
+def started_at(path: Path) -> float:
+    from src.footage import parse_recording_name
+    return parse_recording_name(path.name).started_at.timestamp()
+
+
+def file_at(files: list[Path], t: float) -> Path:
+    """The file recording at time t (an hour has two after the recorder restarted)."""
+    return max((f for f in files if started_at(f) <= t), key=started_at, default=files[0])
+
+
+def save_views(row_id: str, entry: float, end: float, files: dict, out_dir: Path) -> list:
     """Whole frames of the recordings around one entry: [[camera, caption, file]]."""
     import cv2
 
     out = []
     for cam in VIEW_CAMERAS:
-        reader = base.FrameReader(recordings[cam])
+        readers = {}
         for k, t in enumerate(view_times(entry, end)):
-            frame = reader.at(t - started[cam])
+            path = file_at(files[cam], t)
+            readers.setdefault(path, base.FrameReader(path))
+            frame = readers[path].at(t - started_at(path))
             if frame is None:
                 continue
             name = f"{row_id}_{cam}_view{k}.jpg"
             cv2.imwrite(str(out_dir / name), base.shrink(frame, MAX_WIDTH), [cv2.IMWRITE_JPEG_QUALITY, 88])
             out.append([cam, f"{cam} whole view, {datetime.fromtimestamp(t):%H:%M:%S}", name])
-        reader.release()
+        for reader in readers.values():
+            reader.release()
     return out
 
 
@@ -289,7 +302,7 @@ def main():
     ap.add_argument("--kept-crops", default="/mnt/c/DepotRecordings/test3_crops")
     args = ap.parse_args()
 
-    from src.footage import find_recordings, parse_recording_name
+    from src.live_source import replay_files
 
     test, out = Path(args.test_dir), Path(args.test_dir) / "labels"
     (out / "crops").mkdir(parents=True, exist_ok=True)
@@ -297,8 +310,8 @@ def main():
             if (p / "run.log").exists() and "EXIT 0" in (p / "run.log").read_text()]
     rows, key, images = [], [], {}
     for hour in sorted(done, key=lambda h: (hour_set(h) != "day", h)):
-        videos = find_recordings(Path(args.recordings) / hour.replace("_", "/"))
-        started = {c: parse_recording_name(v.name).started_at.timestamp() for c, v in videos.items()}
+        files = replay_files([Path(args.recordings) / hour.replace("_", "/")])
+        started = {c: started_at(fs[0]) for c, fs in files.items()}      # the replay's time zero
         passes = base.load_passes(test / "replay" / hour / "check.db")
         for i, p in enumerate(passes, 1):
             row = f"{hour}-{i:02d}"
@@ -310,7 +323,7 @@ def main():
             if not marker.exists():
                 found = save_pictures(row, folder, started, out / "crops") if (folder / "crops.json").exists() else []
                 if sum(f[0] != "561" for f in found) < MIN_CONTAINER_PICTURES:
-                    found += save_views(row, p["entry_time"], p["end_time"], videos, started, out / "crops")
+                    found += save_views(row, p["entry_time"], p["end_time"], files, out / "crops")
                 marker.write_text(json.dumps(found))
             images[row] = json.loads(marker.read_text())
         print(f"{hour}: {len(passes)} entries", flush=True)

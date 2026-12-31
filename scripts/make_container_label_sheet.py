@@ -12,6 +12,9 @@ two code rules on them). Differences from the December final-test sheet
   far the truck moved rather than by time, so a truck that waits does not
   fill the sheet with the same picture. Pictures can be turned (side codes
   are printed vertically).
+- **Whole camera views when the pipeline kept too few pictures** (often a
+  truck only the front camera followed), so a container the pipeline never
+  saw can still be labelled, and counts as missed.
 
 Daytime hours (the main set) come first. Hours not replayed yet are skipped;
 run again when they are done (pictures already made are kept, and the page's
@@ -42,6 +45,9 @@ from score_container_split import hour_set
 PICTURES = {"557": 8, "560": 8, "558": 6, "561": 2}      # camera -> pictures, in page order
 CAPTIONS = {"557": "side view", "560": "side view", "558": "rear, from above", "561": "front"}
 MAX_WIDTH = 2000
+VIEW_CAMERAS = ("561", "557", "558")
+MIN_CONTAINER_PICTURES = 3                  # of 557/558/560; below this, whole views are added
+VIEW_TIMES = (-8, -2, 4, 10, 16)            # seconds around the entry's end
 KEY_COLUMNS = ["row", "hour", "pass_uid"]
 COLUMNS = ["row", "hour", "entry_time", "checked", "real_pass", "containers", "front_code", "rear_code",
            "container_code", "code_legible", "notes"]
@@ -84,6 +90,29 @@ def save_pictures(row_id: str, folder: Path, started: dict, out_dir: Path) -> li
             cv2.imwrite(str(out_dir / name), base.shrink(img, MAX_WIDTH), [cv2.IMWRITE_JPEG_QUALITY, 88])
             clock = datetime.fromtimestamp(started[cam] + c["t"]).strftime("%H:%M:%S")
             out.append([cam, f"{cam} {CAPTIONS[cam]}, {clock}", name])
+    return out
+
+
+def view_times(entry: float, end: float) -> list[float]:
+    """The entry's start and the moments around its end, when the truck drives past."""
+    return [entry] + [end + d for d in VIEW_TIMES if end + d > entry]
+
+
+def save_views(row_id: str, entry: float, end: float, recordings: dict, started: dict, out_dir: Path) -> list:
+    """Whole frames of the recordings around one entry: [[camera, caption, file]]."""
+    import cv2
+
+    out = []
+    for cam in VIEW_CAMERAS:
+        reader = base.FrameReader(recordings[cam])
+        for k, t in enumerate(view_times(entry, end)):
+            frame = reader.at(t - started[cam])
+            if frame is None:
+                continue
+            name = f"{row_id}_{cam}_view{k}.jpg"
+            cv2.imwrite(str(out_dir / name), base.shrink(frame, MAX_WIDTH), [cv2.IMWRITE_JPEG_QUALITY, 88])
+            out.append([cam, f"{cam} whole view, {datetime.fromtimestamp(t):%H:%M:%S}", name])
+        reader.release()
     return out
 
 
@@ -268,8 +297,8 @@ def main():
             if (p / "run.log").exists() and "EXIT 0" in (p / "run.log").read_text()]
     rows, key, images = [], [], {}
     for hour in sorted(done, key=lambda h: (hour_set(h) != "day", h)):
-        started = {c: parse_recording_name(v.name).started_at.timestamp()
-                   for c, v in find_recordings(Path(args.recordings) / hour.replace("_", "/")).items()}
+        videos = find_recordings(Path(args.recordings) / hour.replace("_", "/"))
+        started = {c: parse_recording_name(v.name).started_at.timestamp() for c, v in videos.items()}
         passes = base.load_passes(test / "replay" / hour / "check.db")
         for i, p in enumerate(passes, 1):
             row = f"{hour}-{i:02d}"
@@ -280,6 +309,8 @@ def main():
             folder = Path(args.kept_crops) / hour / p["pass_uid"]
             if not marker.exists():
                 found = save_pictures(row, folder, started, out / "crops") if (folder / "crops.json").exists() else []
+                if sum(f[0] != "561" for f in found) < MIN_CONTAINER_PICTURES:
+                    found += save_views(row, p["entry_time"], p["end_time"], videos, started, out / "crops")
                 marker.write_text(json.dumps(found))
             images[row] = json.loads(marker.read_text())
         print(f"{hour}: {len(passes)} entries", flush=True)

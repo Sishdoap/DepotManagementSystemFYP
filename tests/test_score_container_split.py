@@ -8,7 +8,7 @@ for p in (root_dir, root_dir / "scripts"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from make_container_label_sheet import by_movement, page
+from make_container_label_sheet import by_movement, page, view_times
 from score_container_split import (PRESENT, SPLIT, adopt, compare, fully_labelled, gives_wrong_code,
                                    hour_set, section)
 from src.fusion import FusedRead
@@ -85,3 +85,8 @@ def test_pictures_follow_the_truck_not_the_clock():
 def test_page_cannot_be_broken_by_its_data():
     html = page([{"row": "r", "notes": "</script><b>"}], {"r": []})
     assert "</script><b>" not in html and "/*DATA*/null" not in html
+
+
+def test_whole_views_never_come_before_the_entry():
+    assert view_times(100.0, 101.0) == [100.0, 105.0, 111.0, 117.0]
+    assert view_times(100.0, 200.0) == [100.0, 192.0, 198.0, 204.0, 210.0, 216.0]

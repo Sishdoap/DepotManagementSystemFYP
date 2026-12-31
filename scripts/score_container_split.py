@@ -13,7 +13,10 @@ Fixed before the footage was read or labelled (brief section 0a, 31 Dec 2026):
 - the new rule is adopted only if more trucks are fully right and no more
   trucks get a wrong code.
 
-A truck's outcome is src.label_scoring's, as in the December final test.
+A truck's outcome is src.label_scoring's, as in the December final test, except
+that a truck is scored only when every container on it could be read by the
+labeller: with one of two codes missing from the label, a right second code would
+count as wrong. Such trucks are left out and counted.
 
 Usage:
     python scripts/score_container_split.py --check                  # rules agree with the replays?
@@ -105,8 +108,16 @@ def adopt(result: dict) -> bool:
     return b["correct"] > a["correct"] and b["wrong_code"] <= a["wrong_code"]
 
 
+def fully_labelled(row: dict) -> bool:
+    """No container, or every container's code read by the labeller."""
+    return row["containers"] in ("0", str(len(row["container_code"].split())))
+
+
 def section(title: str, labels: list[dict], preds: dict) -> list[str]:
-    lines = [f"## {title}", "", f"{len(labels)} real vehicles.", ""]
+    left_out = [r for r in labels if not fully_labelled(r)]
+    labels = [r for r in labels if fully_labelled(r)]
+    lines = [f"## {title}", "", f"{len(labels) + len(left_out)} real vehicles; {len(left_out)} left out because "
+             "a code on them could not be read or the containers could not be counted.", ""]
     for level in ("raw", "inferred"):
         res = compare(labels, preds, level)
         a, b = res["rules"][PRESENT], res["rules"][SPLIT]

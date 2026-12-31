@@ -8,7 +8,9 @@ for p in (root_dir, root_dir / "scripts"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from score_container_split import PRESENT, SPLIT, adopt, compare, gives_wrong_code, hour_set
+from make_container_label_sheet import by_movement, page
+from score_container_split import (PRESENT, SPLIT, adopt, compare, fully_labelled, gives_wrong_code,
+                                   hour_set, section)
 from src.fusion import FusedRead
 
 A, B, C = "EGSU3416507", "MSKU3398188", "TGCU5320032"
@@ -60,3 +62,26 @@ def test_a_code_without_a_container_is_counted():
     res = compare([label("x")], {PRESENT: {"x": read()}, SPLIT: {"x": read(A)}}, "raw")
     assert res["rules"][SPLIT]["code_without_container"] == 1
     assert res["rules"][SPLIT]["wrong_code"] == 1
+
+
+def test_trucks_with_an_unread_container_are_left_out():
+    rows = [dict(label("a", A), containers="1"), dict(label("b", A), containers="2"),
+            dict(label("c"), containers="0"), dict(label("d"), containers="1"), dict(label("e"), containers="?")]
+    assert [fully_labelled(r) for r in rows] == [True, False, True, False, False]
+    preds = {rule: {r["row"]: read(A) if r["row"] in "ab" else read() for r in rows} for rule in (PRESENT, SPLIT)}
+    text = "\n".join(section("x", rows, preds))
+    assert "5 real vehicles; 3 left out" in text and "1/1" in text
+
+
+def test_pictures_follow_the_truck_not_the_clock():
+    # 20 frames standing still, then 5 moving
+    crops = [{"t": i, "box": (0, 0, 100, 100)} for i in range(20)]
+    crops += [{"t": 20 + i, "box": (100 * (i + 1), 0, 100 * (i + 2), 100)} for i in range(5)]
+    picked = [c["t"] for c in by_movement(crops, 6)]
+    assert picked == [0, 20, 21, 22, 23, 24]
+    assert len(by_movement(crops[:20], 4)) == 4 and by_movement(crops[:3], 6) == crops[:3]
+
+
+def test_page_cannot_be_broken_by_its_data():
+    html = page([{"row": "r", "notes": "</script><b>"}], {"r": []})
+    assert "</script><b>" not in html and "/*DATA*/null" not in html

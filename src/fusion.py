@@ -42,8 +42,9 @@ Two steps:
 Bobtails and box lorries carry no container; for them the right answer is
 no code, which the support rule is there to protect.
 
-`MultiContainerFuser` adds a second code on a 2x20 ft truck, and
-`resolve_shared_codes` then runs across all trucks so that a container
+`MultiContainerFuser` adds a second code on a 2x20 ft truck;
+`SplitPassFuser` is the later rule for the same job, which looks at the
+approach and the departure separately. `resolve_shared_codes` then runs across all trucks so that a container
 caught from a neighbouring truck is not counted on two at once.
 """
 
@@ -51,7 +52,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Optional, Sequence
 
 from .iso6346_recovery import FAILED, INFERRED, RECOVERED, STATUS_RANK, VERIFIED
@@ -245,6 +246,99 @@ class MultiContainerFuser(ReadFuser):
         if notes:
             out.note = "; ".join(notes + ([out.note] if out.note else []))
         return out
+
+
+class SplitPassFuser(ReadFuser):
+    """One or two containers per truck, voting on the approach and the departure separately.
+
+    `MultiContainerFuser` finds the second container by counting frames over
+    the whole pass, and on 24-26 Dec most missed second codes had been read
+    correctly but on too few frames for it. The order of the pass says more:
+    the front container's code faces the cameras while the truck approaches,
+    the rear one's as it leaves (opposite halves on 39 of the 40 December
+    two-container trucks with both codes read).
+
+    Rule:
+      - each camera's frames are split at its largest truck box; the box grows
+        while the truck approaches and shrinks as it leaves. `leaving_cameras`
+        (558, above the lane behind the barrier) see the rear doors, so all
+        their frames count as leaving;
+      - the main code is `base`'s, over the whole pass;
+      - a second code must win one half's vote outright, be validated (verified
+        or recovered) on at least `min_extra_support` frames of that half,
+        differ from the main code by at least `min_distance` characters (a
+        misread of the main code is closer), and not read as 40/45 ft;
+      - two codes with equal votes over the whole pass, which `base` answers
+        with no code, are both kept when each wins a different half on the
+        same terms;
+      - only when the voted size/type is a 20 ft code, as before.
+
+    The numbers were chosen on the December test trucks (exploratory, brief
+    section 10a), so results on those trucks are optimistic.
+    """
+
+    def __init__(self, base: Optional[ReadFuser] = None, leaving_cameras: Iterable[str] = ("558",),
+                 min_extra_support: int = 2, min_distance: int = 4):
+        self.base = base or StatusWeightedVoteFuser()
+        self.leaving_cameras = frozenset(leaving_cameras)
+        self.min_extra_support = min_extra_support
+        self.min_distance = min_distance
+
+    def halves(self, reads: Sequence[FrameRead]) -> tuple[list[FrameRead], list[FrameRead]]:
+        """(approaching, leaving) frames; the frame with the largest box counts as leaving."""
+        peak: dict[str, FrameRead] = {}
+        for r in sorted(reads, key=lambda r: r.frame):
+            if r.camera not in peak or r.box_px > peak[r.camera].box_px:
+                peak[r.camera] = r
+        early, late = [], []
+        for r in reads:
+            leaving = r.camera in self.leaving_cameras or r.frame >= peak[r.camera].frame
+            (late if leaving else early).append(r)
+        return early, late
+
+    def _winner(self, half: Sequence[FrameRead], reads: Sequence[FrameRead]
+                ) -> Optional[tuple[str, float, int]]:
+        """(code, score, validated frames) of the half's outright winner, if it could be a 20 ft box."""
+        ranked = list(self.base.fuse(half).scores.items())        # highest first
+        if not ranked or (len(ranked) > 1 and ranked[1][1] >= ranked[0][1]):
+            return None
+        code, score = ranked[0]
+        n = sum(r.code == code and STATUS_RANK[r.status] >= STATUS_RANK[RECOVERED] for r in half)
+        own_size, _ = _vote_size_type([r for r in reads if r.code == code])
+        if n < self.min_extra_support or (own_size and not own_size.startswith("2")):
+            return None
+        return code, score, n
+
+    def _apart(self, a: str, b: str) -> bool:
+        from .ocr_eval import edit_distance          # ocr_eval imports this module
+        return edit_distance(a, b) >= self.min_distance
+
+    def fuse(self, reads: Sequence[FrameRead]) -> FusedRead:
+        out = self.base.fuse(reads)
+        if not (out.size_type or "").startswith("2"):
+            return out
+        winners = [w for w in (self._winner(h, reads) for h in self.halves(reads)) if w]
+        if not out.code:
+            return self._both_of_a_tie(out, winners, reads)
+        extra = [w for w in winners if w[0] != out.code and self._apart(w[0], out.code)]
+        if extra:
+            code, _, n = max(extra, key=lambda w: w[1])
+            note = f"second container: {code} ({n} frames of its half)"
+            out.codes = (out.code, code)
+            out.note = f"{note}; {out.note}" if out.note else note
+        return out
+
+    def _both_of_a_tie(self, out: FusedRead, winners, reads) -> FusedRead:
+        codes = {w[0] for w in winners}
+        top = [c for c, s in out.scores.items() if s == max(out.scores.values())]
+        if len(top) != 2 or codes != set(top) or not self._apart(*top):
+            return out
+        main = self.base.fuse([r for r in reads if r.code == top[0]])
+        return replace(out, code=top[0], codes=tuple(top), status=main.status, support=main.support,
+                       cameras=main.cameras, note=f"two containers with equal votes: {', '.join(top)}")
+
+
+CODE_FUSERS = {"whole-pass": MultiContainerFuser, "split-pass": SplitPassFuser}
 
 
 def resolve_shared_codes(fused: Mapping[int, FusedRead], times: Mapping[int, "datetime"],

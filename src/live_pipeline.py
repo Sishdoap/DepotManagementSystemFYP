@@ -52,7 +52,7 @@ from typing import Callable, Optional
 from .db import delete_pass, upsert_pass
 from .events import Event
 from .frame_rate import BASE_SAMPLE_EVERY, rate_of, scaled_count, vote_gaps
-from .fusion import FusedRead, resolve_shared_codes
+from .fusion import FusedRead, ReadFuser, resolve_shared_codes
 from .live_events import LiveUpdate, event_id
 from .live_ocr import EventReads, SpooledCrop, fuse_event
 from .profiles import VehicleProfile, build_profile, refresh_codes
@@ -95,7 +95,8 @@ class PassRecorder:
                  light_max_height: Optional[dict[str, float]] = None,
                  sample_every: Optional[dict[str, int]] = None,
                  evidence: Optional[Callable[[str, list[Evidence]], None]] = None,
-                 discard: Optional[Callable[[list[SpooledCrop]], None]] = None):
+                 discard: Optional[Callable[[list[SpooledCrop]], None]] = None,
+                 code_fuser: Optional[ReadFuser] = None):
         import time
         # camera -> every Nth frame, for cameras not at 4 fps (src.frame_rate)
         self.sample_every = dict(sample_every or {})
@@ -103,6 +104,7 @@ class PassRecorder:
         self.light_max_height = dict(light_max_height or {})   # side camera -> px (CameraConfig)
         self.prefetch = prefetch                      # submit PrefetchJobs for trucks still assembling
         self.prefetched: dict[str, tuple] = {}        # pass_uid -> (crop paths, left) last update
+        self.code_fuser = code_fuser                  # None = MultiContainerFuser (src.live_ocr)
         self.make_model = make_model                  # threshold + applicable types; None = no make
         self.makes: dict[tuple[str, int], dict[int, FrameMake]] = defaultdict(dict)
         self.engine = engine
@@ -240,7 +242,7 @@ class PassRecorder:
         """OCR result of a final event: fuse, resolve shared codes, write final."""
         f = self.finals[pass_uid]
         self.pending.pop(pass_uid, None)
-        code, plate, trailer = fuse_event(reads, gaps=self.vote_gaps)
+        code, plate, trailer = fuse_event(reads, self.code_fuser, gaps=self.vote_gaps)
         e = f.event
         vt_profile = f.profile
         f.code = code

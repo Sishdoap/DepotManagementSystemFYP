@@ -416,6 +416,34 @@ def keep_job_crops(pass_uid: str, crops: Sequence[SpooledCrop], out_dir) -> "Pat
     return folder
 
 
+def save_code_reads(pass_uid: str, reads: EventReads, out_dir) -> "Path":
+    """Keep a final event's per-frame code readings (`run_live.py --save-code-reads DIR`).
+
+    `DIR/<pass_uid>.json`: every rotation of every frame read. With them another
+    fusion rule can be applied to exactly the readings the pipeline had.
+    """
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+
+    path = Path(out_dir) / f"{pass_uid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([asdict(r) for _, rs in sorted(reads.code_reads.items()) for r in rs]))
+    return path
+
+
+def load_code_reads(path) -> EventReads:
+    """The readings `save_code_reads` saved, as `fuse_event` takes them (codes only)."""
+    import json
+    from pathlib import Path
+
+    out = EventReads()
+    for r in json.loads(Path(path).read_text()):
+        r["text_box"] = tuple(r["text_box"]) if r["text_box"] else None
+        out.code_reads.setdefault((r["camera"], r["frame"]), []).append(FrameRead(**r))
+    return out
+
+
 def load_kept_crops(folder) -> list[SpooledCrop]:
     """The crops `keep_job_crops` saved in `folder`."""
     import json

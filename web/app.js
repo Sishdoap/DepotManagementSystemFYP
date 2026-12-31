@@ -417,6 +417,77 @@ async function gates() {
     el("tr", {}, el("td", { colspan: "6", class: "empty", text: "No reads yet." })));
 }
 
+// --- find a visit --------------------------------------------------------------------
+const KIND_LABEL = { code: "Container", plate: "Vehicle plate", trailer: "Trailer plate" };
+const MATCH_TEXT = { exact: () => "matches", differs: () => "camera read something else", not_read: () => "not read",
+  near: (m) => `${m.edits} character${m.edits === 1 ? "" : "s"} different` };
+const MATCH_PILL = { exact: "ok", near: "warn", differs: "bad", not_read: "off" };
+
+function lookupResult(r) {
+  const card = truckCard(r.card, false);
+  if (!r.asked) return card;
+  card.prepend(el("div", { class: "match" },
+    el("b", { text: r.possible_only ? "Possible match: check the pictures" : `${r.matched} of ${r.asked} number${r.asked === 1 ? "" : "s"} match` }),
+    r.matches.map((m) => el("div", {},
+      el("span", { class: `pill ${MATCH_PILL[m.result]}`, text: MATCH_TEXT[m.result](m) }),
+      ` ${KIND_LABEL[m.kind]} `, el("span", { class: "mono", text: m.entered })))));
+  return card;
+}
+
+// Local date and time fields -> unix seconds. Without a time: the whole day.
+function lookupPeriod() {
+  const day = $("l-date").value, time = $("l-time").value;
+  if (!day && time) throw new Error("Enter a date as well as the time.");
+  if (!day) return {};
+  if (!time) {
+    const next = new Date(`${day}T00:00`);
+    next.setDate(next.getDate() + 1);
+    return { start: new Date(`${day}T00:00`).getTime() / 1000, end: next.getTime() / 1000 - 0.001 };
+  }
+  const t = new Date(`${day}T${time}`).getTime() / 1000, w = 60 * Number($("l-window").value);
+  return { start: t - w, end: t + w, around: t };
+}
+
+let lookupNo = 0;       // a slow answer must not replace a newer one
+async function runLookup(numbers) {
+  const mine = ++lookupNo;
+  const show = (text, isError) => { notice(text, isError); fill("results"); $("lookupcount").textContent = ""; };
+  try {
+    const period = lookupPeriod();
+    const r = await fetch("/api/lookup", { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...numbers, ...period, near: $("l-near").checked }) });
+    const d = await r.json();
+    if (mine !== lookupNo) return;
+    if (!r.ok) return show(d.error || `HTTP ${r.status}`, true);
+    if (!d.available) return show(`${d.reason}. Start the pipeline: python scripts/run_live.py.`);
+    notice(d.warnings.join(" ") || null);
+    const shown = d.results.length;
+    $("lookupcount").textContent = !d.total ? "" :
+      `${d.total} visit${d.total === 1 ? "" : "s"} found${shown < d.total ? `, showing the first ${shown}. Add a number or a time to narrow it down.` : "."}`;
+    if (d.total) return fill("results", d.results.map(lookupResult));
+    const none = el("div", { class: "panel" }, el("p", { text: d.by_number ?
+      `No visit matches these numbers (${d.searched} searched).` : "No truck was recorded in this period." }));
+    if (d.by_number && period.start !== undefined && d.searched) {
+      const b = el("button", { type: "button", text: `Show all ${d.searched} visits in this period` });
+      b.addEventListener("click", () => runLookup({}));
+      none.append(el("p", { text: "The cameras may have misread all of them. You can look through the pictures instead." }), b);
+    } else if (d.by_number) none.append(el("p", { text: "Enter the date and time of the visit to look through the pictures of that period." }));
+    fill("results", none);
+  } catch (e) {
+    if (mine === lookupNo) show(e.message, true);
+  }
+}
+
+async function lookup() { renderStatus((await getJSON("/api/cameras")).status); }
+
+if (page === "lookup") {
+  $("lookupform").addEventListener("submit", (e) => {
+    e.preventDefault();
+    runLookup({ codes: $("l-codes").value, plate: $("l-plate").value, trailer: $("l-trailer").value });
+  });
+  $("lookupform").addEventListener("reset", () => { lookupNo++; notice(null); fill("results"); $("lookupcount").textContent = ""; });
+}
+
 async function about() {
   const [cfg, cams] = await Promise.all([getJSON("/api/config"), getJSON("/api/cameras")]);
   renderStatus(cams.status);
@@ -424,7 +495,7 @@ async function about() {
     `passes database: ${cfg.passes_db} · simulator database: ${cfg.sim_db} · plates ${cfg.show_plates ? "SHOWN" : "masked"}`;
 }
 
-const PAGES = { overview, cameras, trucks, gates, about };
+const PAGES = { overview, cameras, trucks, lookup, gates, about };
 
 // --- refresh loop: one request set at a time, paused while the tab is hidden ---------
 let timer = null;

@@ -241,3 +241,22 @@ footer { color: var(--muted); font-size: 12px; padding: 0 24px 24px; max-width: 
 .vbar button { min-width: 40px; height: 34px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; font-size: 18px; cursor: pointer; }
 .vbar button:hover { border-color: var(--accent, #4a9eff); }
 @media (max-width: 600px) { .viewer img { height: auto; max-height: 80vh; } }
+
+/* --- find a visit ----------------------------------------------------------- */
+.lookup { display: grid; gap: 12px 16px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); align-items: end; }
+.lookup > label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+@media (min-width: 560px) { .lookup > .wide { grid-column: span 2; } }
+.lookup input:not([type="checkbox"]), .lookup select {
+  width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font-size: 14px; color-scheme: dark;
+}
+.lookup .mono { font-family: var(--mono); text-transform: uppercase; }
+.lookup .mono::placeholder { text-transform: none; }
+.lookup .buttons { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.lookup button, #results > .panel > button {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 18px; font: inherit; cursor: pointer;
+}
+.lookup button.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+.lookup button:hover, #results > .panel > button:hover { border-color: var(--accent); }
+.match { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); font-size: 13px; }

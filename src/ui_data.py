@@ -44,6 +44,7 @@ from sqlalchemy.engine import Engine
 
 from src.dashboard_io import mask_plate, read_status, thumbnail_path
 from src.db import containers, events, gate_throughput, get_sim_clock, list_passes
+from src.visit_lookup import ExactMatcher, LookupQuery, NearMatcher, query_warnings, rank_visits
 
 # Camera order and role, as on the Streamlit depot dashboard (556 = roof, not used).
 CAMERAS: tuple[tuple[str, str], ...] = (
@@ -58,6 +59,7 @@ EVIDENCE_SLOTS = ("code1", "code2") + PLATE_SLOTS   # as src.read_evidence.SLOTS
 STALE_STATUS_S = 15.0   # pipeline heartbeat older than this: "not reporting"
 STALE_FRAME_S = 10.0    # camera preview older than this: "no new frame"
 PASS_LIMIT = 500        # passes read per request (a busy day is ~200)
+LOOKUP_CARDS = 20       # visits returned by one lookup, best first
 
 
 def _plate(p: Optional[str], show_plates: bool) -> str:
@@ -208,6 +210,32 @@ def passes_view(engine: Engine, live_dir: Path | str, *, show_plates: bool = Fal
             "last_hour": p["status"] == "final" and p["entry_time"] >= ref - 3600,
         } for p in passes],
         "show_plates": show_plates,
+    }
+
+
+def lookup_view(engine: Engine, live_dir: Path | str, query: LookupQuery, *,
+                near: bool = True, show_plates: bool = False, limit: int = LOOKUP_CARDS) -> dict:
+    """Visits matching the numbers staff typed (src.visit_lookup), best first, as profile cards.
+
+    Each result carries the card of that visit and, per number typed, whether
+    it agrees. `entered` repeats what the user typed; the numbers the cameras
+    read stay masked in the card like everywhere else.
+    """
+    visits = list_passes(engine, since=query.start, until=query.end, status="final", limit=None)
+    found = rank_visits(query, visits, NearMatcher() if near else ExactMatcher())
+    return {
+        "searched": len(visits),
+        "total": len(found),
+        "by_number": bool(query.identifiers),
+        "warnings": query_warnings(query),
+        "results": [{
+            "card": pass_card(m.visit, show_plates=show_plates, live_dir=live_dir),
+            "matched": m.n_matched,
+            "asked": len(m.matches),
+            "possible_only": m.possible_only,
+            "matches": [{"kind": x.kind, "entered": x.entered, "result": x.result, "edits": x.edits}
+                        for x in m.matches],
+        } for m in found[:limit]],
     }
 
 

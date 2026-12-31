@@ -12,6 +12,7 @@ scripts/serve_ui.py.
     GET /api/gates              simulated gates: queue, occupancy + routing
                                 reason, throughput, recent code reads
     GET /api/config             what the server reads (file names only)
+    POST /api/lookup            visits matching a container number, plates, a time
     GET /img/cam/<cam>.jpg      latest preview of a depot camera
     GET /img/thumb/<uid>/<cam>.jpg   a truck pass's picture from one camera
     GET /img/gate/<A|B|C>.png   latest simulated gate frame
@@ -21,10 +22,13 @@ Design decisions:
   * Python's standard library only (http.server, ThreadingHTTPServer): no
     web framework to install, and the load is a handful of requests every
     two seconds from one browser.
-  * Read-only by construction: GET/HEAD only, both databases opened with
+  * Read-only by construction: nothing is ever written, both databases opened with
     src.db.make_readonly_engine, files served only from fixed folders with
     fixed name patterns (no client-supplied paths are joined blindly;
     resolved paths must stay inside their folder).
+  * The lookup is the one POST. It writes nothing either; the numbers travel in
+    the request body because plates in a URL would stay in the browser history.
+    It must be JSON, which a form on another website cannot send unasked.
   * Local only: scripts/serve_ui.py binds 127.0.0.1, and requests whose Host
     header isn't a loopback name are refused (guards against DNS rebinding
     from a web page in the same browser).
@@ -41,6 +45,7 @@ Design decisions:
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import re
 import threading
@@ -56,11 +61,13 @@ from sqlalchemy.engine import Engine
 from src import ui_data
 from src.dashboard_io import thumbnail_path
 from src.db import make_readonly_engine
+from src.visit_lookup import make_query
 
 STATIC_NAME = re.compile(r"^[a-z0-9_-]+\.(html|css|js|svg|ico)$")
 PASS_UID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_CARDS = 20
+MAX_BODY = 4096
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -105,6 +112,26 @@ def _host_name(host_header: str) -> str:
     if h.startswith("["):                       # [::1]:8510
         return h[1:h.find("]")] if "]" in h else h
     return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def _lookup_query(asked):
+    """(LookupQuery, near) from the posted JSON; ValueError with a message for the user."""
+    if not isinstance(asked, dict):
+        raise ValueError("Bad Request")
+    text, times = {}, {}
+    for k in ("codes", "plate", "trailer"):
+        text[k] = asked.get(k) or ""
+        if not isinstance(text[k], str):
+            raise ValueError(f"{k} must be text.")
+    for k in ("start", "end", "around"):
+        v = asked.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
+            raise ValueError(f"{k} must be a time.")
+        times[k] = v
+    query = make_query(**text, **times)
+    if query.empty:
+        raise ValueError("Enter a container number, a plate or a date.")
+    return query, asked.get("near", True) is not False
 
 
 def make_handler(cfg: UIConfig) -> type[BaseHTTPRequestHandler]:
@@ -156,7 +183,38 @@ def make_handler(cfg: UIConfig) -> type[BaseHTTPRequestHandler]:
         def _refuse(self):
             self._error(HTTPStatus.METHOD_NOT_ALLOWED)
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
+        def do_POST(self):
+            if _host_name(self.headers.get("Host", "")) not in LOOPBACK_HOSTS:
+                return self._error(HTTPStatus.FORBIDDEN)
+            if urlsplit(self.path).path != "/api/lookup":
+                return self._refuse()
+            if self.headers.get_content_type() != "application/json":
+                return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            try:
+                size = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self._error(HTTPStatus.LENGTH_REQUIRED)
+            if not 0 <= size <= MAX_BODY:
+                self.close_connection = True          # the body was not read
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            try:
+                asked = json.loads(self.rfile.read(size))
+                query, near = _lookup_query(asked)
+            except ValueError as e:                   # includes malformed JSON
+                known = not isinstance(e, (json.JSONDecodeError, UnicodeDecodeError))
+                return self._json({"error": str(e) if known else "Bad Request"}, status=400)
+            try:
+                engine = cfg.engine("passes")
+                if engine is None:
+                    return self._json({"available": False,
+                                       "reason": f"no passes database ({cfg.passes_db.name}) yet"})
+                return self._json({"available": True, **ui_data.lookup_view(
+                    engine, cfg.live_dir, query, near=near, show_plates=cfg.show_plates)})
+            except Exception as e:                    # never leak a traceback to the page
+                self.log_error("error in lookup: %s", type(e).__name__)
+                return self._json({"error": "server error", "detail": type(e).__name__}, status=500)
+
+        do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
 
         # -- routing -------------------------------------------------------------
         def _route(self, head_only: bool):

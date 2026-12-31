@@ -258,7 +258,8 @@ function gateMetrics(g) {
     metric("Waiting trucks", String(g.waiting.length), g.waiting.length ? `longest ${duration(g.waiting[0].waited_s)}` : "queue empty"),
     metric("Gates busy", `${busy} / ${g.gates.length}`, g.gates.map((x) => `${x.gate}: ${x.busy ? "busy" : "idle"}`).join(" · ")),
     metric("Average wait (10 min)", g.avg_wait_s === null ? "—" : duration(g.avg_wait_s), "arrival → gate, completed trucks"),
-    metric("Served", String(g.served_total), `sim clock ${duration(g.sim_now)}`),
+    metric("Inspected", String(g.served_total), g.replay_time ? `depot time ${g.replay_time}` : `sim clock ${duration(g.sim_now)}`),
+    metric("Bypass gate", String(g.bypassed_total), g.bypass_last_s === null ? "trucks without a container" : `no container · last ${duration(g.bypass_last_s)} ago`),
   ];
 }
 
@@ -273,7 +274,7 @@ function gateCard(x, n) {
     el("h3", {}, el("span", { class: `swatch bg-gate-${x.gate}` }), `Gate ${x.gate}`,
       el("span", { class: `pill ${x.busy ? "ok" : "off"}`, text: x.busy ? "busy" : "idle" })),
     img,
-    el("div", { class: "occupant", text: x.busy ? x.plate : "idle" }),
+    el("div", { class: "occupant", text: x.busy ? x.plate : x.has_frame ? "idle (last truck shown)" : "idle" }),
     x.busy ? el("div", { class: "reason", text: `Why here: ${x.reason || "—"}` }) : null,
     x.busy ? el("div", { class: "stats", text: `waited ${duration(x.waited_s)} · at gate ${duration(x.since_s)}` }) : null,
     el("div", { class: "stats", text: `served (10 min): ${x.served_window} · avg service ${x.avg_service_s === null ? "—" : x.avg_service_s + " s"}` }));
@@ -398,6 +399,10 @@ async function gates() {
     return;
   }
   notice(null);
+  fillIfChanged("gatesource", g.replay_time, () => g.replay_time ?
+    ["Replaying the trucks the depot cameras recorded: ", el("b", { text: g.replay_time }), ". The gates, inspection times and routing are ",
+      el("b", { text: "simulated" }), ". Trucks without a container use the bypass gate."] :
+    ["Gates A, B and C are ", el("b", { text: "simulated" }), " (Unstrict FIFO router); the trucks here are made up. Times are simulated."]);
   fillIfChanged("gates", g.gates, () => g.gates.map((x) => gateCard(x)));
   const head = g.waiting[0];
   fillIfChanged("hold", head || null, () => head && head.note ? el("div", { class: "hold" }, el("b", { class: "mono", text: head.plate }), ` held: ${head.note}`) : []);

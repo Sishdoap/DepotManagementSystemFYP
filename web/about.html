@@ -48,7 +48,11 @@
           </tbody>
         </table>
       </li>
-      <li>Real trucks from the cameras are not yet passed to the router, so the Gates page shows simulated trucks only.</li>
+      <li>Only trucks with a container are inspected, up to three at once; the others use a separate bypass gate. An
+        inspection takes about 5 minutes on average (both from the depot operator).</li>
+      <li>The Gates page can replay the trucks recorded on 24&ndash;26 December 2026 (<code>scripts/run_gate_replay.py</code>)
+        with assumed gate times of 3, 5 and 7 minutes. Who has a container comes from hand-checked labels. Live trucks
+        are not passed to the router.</li>
     </ul>
 
     <h2>Reading the results</h2>

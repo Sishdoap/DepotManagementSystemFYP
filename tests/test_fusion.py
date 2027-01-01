@@ -235,3 +235,89 @@ def test_weaker_rejected_rival_does_not_block():
     out = StatusWeightedVoteFuser().fuse([fr("verified", A, frame=0), fr("verified", A, frame=1),
                                           fr("verified", B, frame=2)])
     assert out.code == A
+
+
+class TestSplitPassFuser:
+    """Approach = the first frames, box growing; departure = the last ones, box shrinking."""
+    F, B = "EGSU3416507", "MSKU3398188"        # front and back container
+    NEAR = "EGSU3416512"                       # two characters from F
+
+    @staticmethod
+    def part(code, n, start, camera="557", status="verified", size_type="22G1"):
+        # box largest at frame 10
+        return [FrameRead(camera, start + i, status, code, size_type,
+                          box_px=1000 - abs(10 - (start + i)) * 10) for i in range(n)]
+
+    def fuse(self, *parts, **kw):
+        from src.fusion import SplitPassFuser
+        peak = [FrameRead("557", 10, "failed", box_px=1000)]
+        return SplitPassFuser(**kw).fuse([r for p in parts for r in p] + peak)
+
+    def test_front_on_approach_rear_on_departure(self):
+        out = self.fuse(self.part(self.F, 6, 0), self.part(self.B, 2, 12))
+        assert out.code == self.F and out.codes == (self.F, self.B)
+        assert "second container" in out.note
+        assert MultiContainerFuser().fuse(self.part(self.F, 6, 0) + self.part(self.B, 2, 12)).codes == (self.F,)
+
+    def test_rear_camera_frames_all_count_as_leaving(self):
+        out = self.fuse(self.part(self.F, 6, 0), self.part(self.B, 2, 0, camera="558"))
+        assert out.codes == (self.F, self.B)
+        assert self.fuse(self.part(self.F, 6, 0), self.part(self.B, 2, 0, camera="558"),
+                         leaving_cameras=()).codes == (self.F,)
+
+    def test_second_code_must_win_its_half(self):
+        both_halves = self.part(self.F, 6, 0) + self.part(self.F, 4, 14)
+        assert self.fuse(both_halves, self.part(self.B, 2, 11)).codes == (self.F,)
+
+    def test_one_frame_or_inferred_is_not_enough(self):
+        assert self.fuse(self.part(self.F, 6, 0), self.part(self.B, 1, 12)).codes == (self.F,)
+        assert self.fuse(self.part(self.F, 6, 0),
+                         self.part(self.B, 4, 12, status="inferred")).codes == (self.F,)
+
+    def test_misread_of_the_main_code_is_not_a_second_container(self):
+        assert self.fuse(self.part(self.F, 6, 0), self.part(self.NEAR, 3, 12)).codes == (self.F,)
+
+    def test_40ft_reads_have_no_second(self):
+        assert self.fuse(self.part(self.F, 6, 0, size_type="45G1"),
+                         self.part(self.B, 3, 12, size_type="45G1")).codes == (self.F,)
+        out = self.fuse(self.part(self.F, 6, 0), self.part(self.B, 3, 12, size_type="45G1"))
+        assert out.codes == (self.F,)
+
+    def test_equal_votes_give_both_codes(self):
+        parts = self.part(self.F, 3, 0), self.part(self.B, 3, 12)
+        assert MultiContainerFuser().fuse(parts[0] + parts[1]).code is None
+        out = self.fuse(*parts)
+        assert set(out.codes) == {self.F, self.B} and out.status == "verified" and out.support == 3
+
+    def test_equal_votes_in_the_same_half_stay_no_code(self):
+        assert self.fuse(self.part(self.F, 3, 0), self.part(self.B, 3, 4)).code is None
+
+    def test_no_reads(self):
+        from src.fusion import SplitPassFuser
+        assert SplitPassFuser().fuse([]).code is None
+
+
+def test_code_reads_survive_saving(tmp_path):
+    from src.live_ocr import EventReads, fuse_event, load_code_reads, save_code_reads
+    a = FrameRead("557", 3, "verified", "EGSU3416507", "22G1", 0, .9, 90, 800.0, (1.0, 2.0, 3.0, 4.0))
+    b = FrameRead("557", 3, "failed", rotation=0, box_px=800.0)
+    c = FrameRead("558", 4, "verified", "EGSU3416507", "22G1", box_px=700.0)
+    reads = EventReads({("558", 4): [c], ("557", 3): [a, b]})
+    back = load_code_reads(save_code_reads("p1", reads, tmp_path))
+    assert back.code_reads == reads.code_reads
+    assert fuse_event(back)[0] == fuse_event(reads)[0]
+
+
+def test_split_pass_is_the_default_everywhere():
+    """The live script and a bare fuse_event use the same, adopted rule."""
+    from scripts.run_live import build_parser
+    from src.fusion import CODE_FUSERS, DEFAULT_CODE_FUSER, SplitPassFuser
+    from src.live_ocr import EventReads, fuse_event
+
+    assert CODE_FUSERS[DEFAULT_CODE_FUSER] is SplitPassFuser
+    assert build_parser().parse_args([]).code_fuser == DEFAULT_CODE_FUSER
+    front, rear = TestSplitPassFuser.F, TestSplitPassFuser.B
+    frames = TestSplitPassFuser().part(front, 6, 0) + TestSplitPassFuser().part(rear, 2, 12)
+    reads = EventReads(code_reads={i: [r] for i, r in enumerate(frames)})
+    assert fuse_event(reads, CODE_FUSERS["whole-pass"]())[0].codes == (front,)      # two frames are too few
+    assert set(fuse_event(reads)[0].codes) == {front, rear}

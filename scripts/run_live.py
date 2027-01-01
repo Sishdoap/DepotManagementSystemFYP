@@ -88,13 +88,14 @@ from src.footage import (  # noqa: E402
     TrackWriter, at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs,
 )
 from src.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates  # noqa: E402
+from src.fusion import CODE_FUSERS, DEFAULT_CODE_FUSER  # noqa: E402
 
 DONE = object()
 
 
 def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb, use_gpu,
                plate_mode="ocr", plate_weights=None, plate_card=None, plate_cameras=None,
-               keep_crops=None):
+               keep_crops=None, save_reads=None):
     """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
     event (OcrJob, always first), send the reads back (src.live_ocr.OcrService).
     With plate_mode detector/both the plate detector runs here too."""
@@ -103,7 +104,7 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.path.insert(0, str(root_dir))
-    from src.live_ocr import OcrService, PaddleTextReader, keep_job_crops
+    from src.live_ocr import OcrService, PaddleTextReader, keep_job_crops, save_code_reads
     from src.live_pipeline import PrefetchJob
     reader = PaddleTextReader(use_gpu=use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
     detector = None
@@ -133,6 +134,8 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
         job, reads, err = done
         if keep_crops:                                # before the reads go back: the main
             keep_job_crops(job.pass_uid, job.crops, keep_crops)   # process then deletes the crops
+        if save_reads and err is None:
+            save_code_reads(job.pass_uid, reads, save_reads)
         results.put((job.pass_uid, reads, err or f"{time.time() - t0:.0f} s"))
 
 
@@ -211,6 +214,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-crops", default=None,
                         help="Keep each final pass's crops (+ crops.json) under this folder for "
                              "reading again later (scripts/reread_test_passes.py); results unchanged.")
+    parser.add_argument("--save-code-reads", default=None,
+                        help="Keep every truck's per-frame code readings here (DIR/<pass>.json).")
+    parser.add_argument("--code-fuser", choices=tuple(CODE_FUSERS), default=DEFAULT_CODE_FUSER,
+                        help="How a second container is found: split-pass = approach and departure "
+                             "voted separately (default); whole-pass = the rule of the 24-26 Dec "
+                             "final test (src.fusion).")
     parser.add_argument("--save-tracks", default=None,
                         help="Also write every tracked box to this CSV (format of "
                              "scripts/track_trucks.py), to check event rules without decoding again.")
@@ -287,7 +296,7 @@ def main():
     ocr = ctx.Process(target=ocr_worker, daemon=True, args=(
         jobs, results, roles, args.frames_per_camera or None, args.det_max_side or None,
         args.gpu_mem_mb or None, not args.cpu_ocr, args.plate_mode, args.plate_weights,
-        args.plate_card, args.plate_cameras, args.keep_crops))
+        args.plate_card, args.plate_cameras, args.keep_crops, args.save_code_reads))
     ocr.start()
     kind, _, _ = results.get()                        # wait for PaddleOCR before taking the GPU
     assert kind == "ready"
@@ -324,7 +333,8 @@ def main():
                             prefetch=not args.no_prefetch,
                             light_max_height={c: k.light_max_height_px for c, k in configs.items()
                                               if k.light_max_height_px is not None},
-                            sample_every=other_rate, evidence=save_evidence, discard=spool.remove)
+                            sample_every=other_rate, evidence=save_evidence, discard=spool.remove,
+                            code_fuser=CODE_FUSERS[args.code_fuser]())
 
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())

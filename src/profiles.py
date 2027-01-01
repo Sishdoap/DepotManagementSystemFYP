@@ -2,7 +2,7 @@
 
 A profile joins what the separate readers found for one checkpoint event:
 
-    container codes   src.fusion  (MultiContainerFuser + resolve_shared_codes)
+    container codes   src.fusion  (CODE_FUSERS + resolve_shared_codes)
     size/type         voted with the codes (22G1, 45G1, ...)
     vehicle type      src.vehicle_type (fused over cameras)
     vehicle plate     src.plates  (prime mover)

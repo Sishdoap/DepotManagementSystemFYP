@@ -11,7 +11,7 @@ Same crops, same rules as the batch scripts:
 - Codes: cameras with role side / codes / backup, boxes whose longest
   side is at least `min_box_px` (600), crop = box + 10% per side, PaddleOCR
   at 0/90/180/270 degrees, `read_container_code` per rotation, best
-  rotation per frame, then `MultiContainerFuser`.
+  rotation per frame, then the code rule (`fusion.DEFAULT_CODE_FUSER`).
 - Plates: cameras with role cab / side / codes, same size limit, the
   0-degree OCR output with fragment positions as fractions of the truck
   box, `plates_in_frame`, `fuse_plates` per kind.
@@ -48,7 +48,8 @@ from typing import Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from .frame_rate import independent_reads
-from .fusion import STATUS_RANK, FrameRead, FusedRead, MultiContainerFuser, best_reading
+from .fusion import (CODE_FUSERS, DEFAULT_CODE_FUSER, STATUS_RANK, FrameRead, FusedRead,
+                     best_reading)
 from .plates import TRAILER, VEHICLE, FusedPlate, Fragment, PlateRead, fuse_plates, plates_in_frame
 from .read_evidence import code_region
 
@@ -370,7 +371,7 @@ def fuse_event(reads: EventReads, fuser=None, *, gaps: Optional[Mapping[str, int
     `gaps` (src.frame_rate.vote_gaps): cameras sampled faster than 4 fps, whose
     equal readings on nearly the same moment count as one vote.
     """
-    fuser = fuser or MultiContainerFuser()
+    fuser = fuser or CODE_FUSERS[DEFAULT_CODE_FUSER]()
     frames = [best_reading(rs) for _, rs in sorted(reads.code_reads.items())]
     plates = reads.plate_reads
     if gaps:
@@ -414,6 +415,34 @@ def keep_job_crops(pass_uid: str, crops: Sequence[SpooledCrop], out_dir) -> "Pat
     (folder / "crops.json").parent.mkdir(parents=True, exist_ok=True)
     (folder / "crops.json").write_text(json.dumps([asdict(c) for c in kept]))
     return folder
+
+
+def save_code_reads(pass_uid: str, reads: EventReads, out_dir) -> "Path":
+    """Keep a final event's per-frame code readings (`run_live.py --save-code-reads DIR`).
+
+    `DIR/<pass_uid>.json`: every rotation of every frame read. With them another
+    fusion rule can be applied to exactly the readings the pipeline had.
+    """
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+
+    path = Path(out_dir) / f"{pass_uid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([asdict(r) for _, rs in sorted(reads.code_reads.items()) for r in rs]))
+    return path
+
+
+def load_code_reads(path) -> EventReads:
+    """The readings `save_code_reads` saved, as `fuse_event` takes them (codes only)."""
+    import json
+    from pathlib import Path
+
+    out = EventReads()
+    for r in json.loads(Path(path).read_text()):
+        r["text_box"] = tuple(r["text_box"]) if r["text_box"] else None
+        out.code_reads.setdefault((r["camera"], r["frame"]), []).append(FrameRead(**r))
+    return out
 
 
 def load_kept_crops(folder) -> list[SpooledCrop]:

@@ -43,7 +43,8 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
 from src.dashboard_io import mask_plate, read_status, thumbnail_path
-from src.db import containers, events, gate_throughput, get_sim_clock, list_passes
+from src.db import (BYPASS_GATE, containers, events, gate_throughput, get_replay_start, get_sim_clock,
+                    list_passes)
 from src.visit_lookup import ExactMatcher, LookupQuery, NearMatcher, query_warnings, rank_visits
 
 # Camera order and role, as on the Streamlit depot dashboard (556 = roof, not used).
@@ -293,10 +294,15 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         avg_wait = conn.execute(
             select(func.avg(events.c.assigned_at - events.c.arrived_at))
             .where(events.c.departed_at.is_not(None)).where(events.c.departed_at >= cutoff)
+            .where(events.c.assigned_gate != BYPASS_GATE)
         ).scalar()
         served = conn.execute(
             select(func.count()).select_from(events).where(events.c.status == "done")
+            .where(events.c.assigned_gate != BYPASS_GATE)
         ).scalar()
+        bypassed = conn.execute(
+            select(func.count(), func.max(events.c.arrived_at)).where(events.c.assigned_gate == BYPASS_GATE)
+        ).one()
         reads = conn.execute(
             select(containers.c.recorded_at, containers.c.raw_code, containers.c.recovered_code,
                    containers.c.is_valid, containers.c.validation_status,
@@ -312,6 +318,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         if r.gate_id in history and 0 <= ago < history_min:
             history[r.gate_id][ago] += int(r.trucks_served or 0)
 
+    replay_start = get_replay_start(engine)
     gates = []
     for g in GATE_IDS:
         cur = next((r for r in at_gate if r.assigned_gate == g), None)
@@ -342,6 +349,11 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         "gates": gates,
         "avg_wait_s": _round(avg_wait, 1),
         "served_total": int(served or 0),
+        "bypassed_total": int(bypassed[0]),
+        "bypass_last_s": None if bypassed[1] is None else _round(sim_now - bypassed[1], 0),
+        # Depot time being replayed; None when the trucks are made up.
+        "replay_time": (None if replay_start is None else
+                        datetime.fromtimestamp(replay_start + sim_now).strftime("%d %b %Y, %H:%M")),
         "history": history,
         "reads": [{
             "recorded_at": r.recorded_at, "gate": r.assigned_gate,

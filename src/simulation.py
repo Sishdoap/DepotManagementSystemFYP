@@ -23,9 +23,11 @@ from typing import Optional
 import numpy as np
 import simpy
 
+from .arrival_source import ArrivalSource, PoissonArrivals
 from .image_source import ImageSource
 
 from .db import (
+    BYPASS_GATE,
     complete_event,
     insert_container_reading,
     insert_event,
@@ -127,6 +129,7 @@ class SimulationResult:
     sojourn_times: list[float]   # per-truck time in system (departed_at - arrived_at), completed trucks
     per_gate_utilization: dict[str, float]
     per_gate_throughput: dict[str, int]
+    n_bypassed: int = 0          # trucks without a container; in no other count here
 
 
 # --- The simulation itself ---
@@ -145,6 +148,9 @@ class DepotSimulation:
         fast_mode: bool = True,
         realtime_factor: float = 1.0,  # only used in real-time mode
         share_frames: bool = False,
+        frame_dir: str = "frames",
+        arrivals: Optional[ArrivalSource] = None,   # None = Poisson at config's rate
+        write_clock: bool = True,        # off for evaluations nobody watches (one write per second)
     ):
         if not 0.0 <= config.warmup_seconds < config.duration_seconds:
             raise ValueError(
@@ -158,6 +164,8 @@ class DepotSimulation:
         self.image_source = image_source
         self.fast_mode = fast_mode
         self.share_frames = share_frames
+        self.frame_dir = frame_dir
+        self.write_clock = write_clock
 
         # SimPy environment.
         if fast_mode:
@@ -175,13 +183,9 @@ class DepotSimulation:
         # service draws of the same seed unchanged.
         self._rng_class = random.Random(config.seed + 4)
         self._class_factor = dict(config.class_service_factor or ())
-        if config.class_mix:
-            names, shares = zip(*config.class_mix)
-            if any(s < 0 for s in shares) or sum(shares) <= 0:
-                raise ValueError(f"class_mix needs non-negative shares with a positive sum, got {config.class_mix}")
-            self._class_names, self._class_shares = list(names), list(shares)
-        else:
-            self._class_names, self._class_shares = None, None
+        self.arrivals = arrivals or PoissonArrivals(
+            config.arrival_rate_per_minute, rng_gaps=self._rng_arrivals, rng_plates=self._rng_plates,
+            rng_class=self._rng_class, class_mix=config.class_mix)
 
         # Per-gate state. Each gate is a SimPy Resource with capacity=1.
         self.gates: dict[str, simpy.Resource] = {
@@ -212,6 +216,7 @@ class DepotSimulation:
         self._gate_busy_time: dict[str, float] = {g: 0.0 for g in self.gates}
         self._gate_completion_count: dict[str, int] = {g: 0 for g in self.gates}
         self._n_arrivals = 0
+        self._n_bypassed = 0
         self._n_completed = 0
         self._n_held = 0
         self._n_recoveries = 0
@@ -223,29 +228,28 @@ class DepotSimulation:
         """Run the simulation to completion and return summary stats."""
         self.env.process(self._arrival_process())
         self.env.process(self._dispatcher_process())
-        self.env.process(self._clock_writer_process())
+        if self.write_clock:
+            self.env.process(self._clock_writer_process())
         self.env.run(until=self.config.duration_seconds)
         return self._build_result()
 
     # --- SimPy processes ---
 
     def _arrival_process(self):
-        """Poisson-distributed arrivals at the configured rate."""
-        mean_interarrival_s = 60.0 / self.config.arrival_rate_per_minute
-        while True:
-            wait = self._rng_arrivals.expovariate(1.0 / mean_interarrival_s)
-            yield self.env.timeout(wait)
+        """Trucks from the arrival source: queue for a gate, or straight through the bypass."""
+        for gap, arrival in self.arrivals.arrivals():
+            yield self.env.timeout(gap)
 
             self._truck_id_counter += 1
             truck = Truck(
                 truck_id=self._truck_id_counter,
                 arrived_at=self.env.now,
-                plate=f"W{self._rng_plates.randint(1000, 9999)}",
-                capacity_class=(
-                    self._rng_class.choices(self._class_names, weights=self._class_shares)[0]
-                    if self._class_names else "unknown"
-                ),
+                plate=arrival.label,
+                capacity_class=arrival.capacity_class,
             )
+            if not arrival.has_container:
+                self._let_through(truck)
+                continue
 
             # Persist arrival.
             truck.event_id = insert_event(
@@ -260,6 +264,15 @@ class DepotSimulation:
 
             # Wake the dispatcher.
             self._signal_dispatcher()
+
+    def _let_through(self, truck: Truck) -> None:
+        """A truck without a container: no inspection, no queue, no router."""
+        truck.event_id = insert_event(self.engine, plate=truck.plate, arrived_at=truck.arrived_at)
+        update_event_assignment(self.engine, truck.event_id, gate=BYPASS_GATE, assigned_at=self.env.now,
+                                routing_reason="no container: bypass gate, no inspection")
+        complete_event(self.engine, truck.event_id, self.env.now)
+        if self._measured(truck):
+            self._n_bypassed += 1
 
     def _dispatcher_process(self):
         """Wakes on every dispatch_event; tries to assign waiting trucks to gates."""
@@ -332,6 +345,7 @@ class DepotSimulation:
                 write_gate_frame(
                     gate_id,
                     np.array(sourced.image),
+                    frame_dir=self.frame_dir,
                     annotation=annotation,
                     bounding_box=bbox_tuple,
                 )
@@ -494,6 +508,7 @@ class DepotSimulation:
             sojourn_times=list(self._sojourn_times),
             per_gate_utilization=utilization,
             per_gate_throughput=dict(self._gate_completion_count),
+            n_bypassed=self._n_bypassed,
         )
     
     def _clock_writer_process(self):

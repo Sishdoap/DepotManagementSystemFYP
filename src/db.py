@@ -34,10 +34,16 @@ from sqlalchemy import (
     Table,
     create_engine,
     func,
+    or_,
     select,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
+
+
+# Trucks without a container skip the inspection gates (Infinity Logistics,
+# 2026-12-31). Their events carry this instead of a gate id.
+BYPASS_GATE = "bypass"
 
 
 # --- Schema definition ---
@@ -474,7 +480,9 @@ def recent_arrival_rate(
     now: float,
     window_seconds: int = 600,
 ) -> float:
-    """Trucks arriving per minute over the last `window_seconds`.
+    """Trucks joining the gate queue per minute over the last `window_seconds`.
+
+    Bypass trucks are left out: the router plans gate capacity with this.
 
     Early in a run (now < window_seconds) the rate is taken over the time
     elapsed so far, so it isn't underestimated just because the window
@@ -489,6 +497,7 @@ def recent_arrival_rate(
             .select_from(events)
             .where(events.c.arrived_at > now - span)
             .where(events.c.arrived_at <= now)
+            .where(or_(events.c.assigned_gate.is_(None), events.c.assigned_gate != BYPASS_GATE))
         ).scalar()
     return float(n or 0) / (span / 60.0)
 
@@ -527,20 +536,38 @@ def mean_service_time(
 
 def update_sim_clock(engine: Engine, sim_now: float) -> None:
     """Update the simulator's current time so the dashboard can compute waits."""
-    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-    with transaction(engine) as conn:
-        stmt = sqlite_insert(sim_state).values(key="sim_now", value=sim_now)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"], set_={"value": sim_now}
-        )
-        conn.execute(stmt)
+    _set_sim_value(engine, "sim_now", sim_now)
 
 
 def get_sim_clock(engine: Engine) -> float | None:
     """Read the last-recorded simulator time. Returns None if not set."""
+    return _get_sim_value(engine, "sim_now")
+
+
+def set_replay_start(engine: Engine, start: float) -> None:
+    """Unix time of the simulator's second 0, when it replays recorded trucks."""
+    _set_sim_value(engine, "replay_start", start)
+
+
+def get_replay_start(engine: Engine) -> float | None:
+    """See set_replay_start. None: the trucks are made up."""
+    return _get_sim_value(engine, "replay_start")
+
+
+def _set_sim_value(engine: Engine, key: str, value: float) -> None:
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+    with transaction(engine) as conn:
+        stmt = sqlite_insert(sim_state).values(key=key, value=value)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["key"], set_={"value": value}
+        )
+        conn.execute(stmt)
+
+
+def _get_sim_value(engine: Engine, key: str) -> float | None:
     with transaction(engine) as conn:
         row = conn.execute(
-            select(sim_state.c.value).where(sim_state.c.key == "sim_now")
+            select(sim_state.c.value).where(sim_state.c.key == key)
         ).first()
     return float(row.value) if row else None
 

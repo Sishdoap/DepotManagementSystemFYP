@@ -274,7 +274,12 @@ class SplitPassFuser(ReadFuser):
       - only when the voted size/type is a 20 ft code, as before.
 
     The numbers were chosen on the December test trucks (exploratory, brief
-    section 10a), so results on those trucks are optimistic.
+    section 10a), so results on those trucks are optimistic. Tested once on
+    other footage (22-23 Dec, rule and adoption condition fixed beforehand):
+    29 of 31 daytime container trucks fully right against 28 for
+    `MultiContainerFuser`, 25 of 36 against 23 in the evening, no truck lost
+    and no more wrong codes. That met the condition, so it is the default,
+    but the gain is too small to be significant.
     """
 
     def __init__(self, base: Optional[ReadFuser] = None, leaving_cameras: Iterable[str] = ("558",),
@@ -339,6 +344,8 @@ class SplitPassFuser(ReadFuser):
 
 
 CODE_FUSERS = {"whole-pass": MultiContainerFuser, "split-pass": SplitPassFuser}
+# Since 1 Jan 2027. The 24-26 Dec final test ran "whole-pass" (tag test-freeze-2).
+DEFAULT_CODE_FUSER = "split-pass"
 
 
 def resolve_shared_codes(fused: Mapping[int, FusedRead], times: Mapping[int, "datetime"],

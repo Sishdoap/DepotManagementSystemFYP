@@ -11,7 +11,7 @@ Same crops, same rules as the batch scripts:
 - Codes: cameras with role side / codes / backup, boxes whose longest
   side is at least `min_box_px` (600), crop = box + 10% per side, PaddleOCR
   at 0/90/180/270 degrees, `read_container_code` per rotation, best
-  rotation per frame, then `MultiContainerFuser`.
+  rotation per frame, then the code rule (`fusion.DEFAULT_CODE_FUSER`).
 - Plates: cameras with role cab / side / codes, same size limit, the
   0-degree OCR output with fragment positions as fractions of the truck
   box, `plates_in_frame`, `fuse_plates` per kind.
@@ -48,7 +48,8 @@ from typing import Iterable, Mapping, Optional, Sequence
 import numpy as np
 
 from .frame_rate import independent_reads
-from .fusion import STATUS_RANK, FrameRead, FusedRead, MultiContainerFuser, best_reading
+from .fusion import (CODE_FUSERS, DEFAULT_CODE_FUSER, STATUS_RANK, FrameRead, FusedRead,
+                     best_reading)
 from .plates import TRAILER, VEHICLE, FusedPlate, Fragment, PlateRead, fuse_plates, plates_in_frame
 from .read_evidence import code_region
 
@@ -370,7 +371,7 @@ def fuse_event(reads: EventReads, fuser=None, *, gaps: Optional[Mapping[str, int
     `gaps` (src.frame_rate.vote_gaps): cameras sampled faster than 4 fps, whose
     equal readings on nearly the same moment count as one vote.
     """
-    fuser = fuser or MultiContainerFuser()
+    fuser = fuser or CODE_FUSERS[DEFAULT_CODE_FUSER]()
     frames = [best_reading(rs) for _, rs in sorted(reads.code_reads.items())]
     plates = reads.plate_reads
     if gaps:

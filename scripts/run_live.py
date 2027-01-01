@@ -88,7 +88,7 @@ from src.footage import (  # noqa: E402
     TrackWriter, at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs,
 )
 from src.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates  # noqa: E402
-from src.fusion import CODE_FUSERS  # noqa: E402
+from src.fusion import CODE_FUSERS, DEFAULT_CODE_FUSER  # noqa: E402
 
 DONE = object()
 
@@ -216,9 +216,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "reading again later (scripts/reread_test_passes.py); results unchanged.")
     parser.add_argument("--save-code-reads", default=None,
                         help="Keep every truck's per-frame code readings here (DIR/<pass>.json).")
-    parser.add_argument("--code-fuser", choices=tuple(CODE_FUSERS), default="whole-pass",
-                        help="How a second container is found: whole-pass = the frozen rule; "
-                             "split-pass = approach and departure voted separately (src.fusion).")
+    parser.add_argument("--code-fuser", choices=tuple(CODE_FUSERS), default=DEFAULT_CODE_FUSER,
+                        help="How a second container is found: split-pass = approach and departure "
+                             "voted separately (default); whole-pass = the rule of the 24-26 Dec "
+                             "final test (src.fusion).")
     parser.add_argument("--save-tracks", default=None,
                         help="Also write every tracked box to this CSV (format of "
                              "scripts/track_trucks.py), to check event rules without decoding again.")

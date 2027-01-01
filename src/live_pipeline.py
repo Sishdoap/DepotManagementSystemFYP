@@ -104,7 +104,7 @@ class PassRecorder:
         self.light_max_height = dict(light_max_height or {})   # side camera -> px (CameraConfig)
         self.prefetch = prefetch                      # submit PrefetchJobs for trucks still assembling
         self.prefetched: dict[str, tuple] = {}        # pass_uid -> (crop paths, left) last update
-        self.code_fuser = code_fuser                  # None = MultiContainerFuser (src.live_ocr)
+        self.code_fuser = code_fuser                  # None = fusion.DEFAULT_CODE_FUSER
         self.make_model = make_model                  # threshold + applicable types; None = no make
         self.makes: dict[tuple[str, int], dict[int, FrameMake]] = defaultdict(dict)
         self.engine = engine

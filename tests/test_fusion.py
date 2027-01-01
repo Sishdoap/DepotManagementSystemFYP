@@ -306,3 +306,18 @@ def test_code_reads_survive_saving(tmp_path):
     back = load_code_reads(save_code_reads("p1", reads, tmp_path))
     assert back.code_reads == reads.code_reads
     assert fuse_event(back)[0] == fuse_event(reads)[0]
+
+
+def test_split_pass_is_the_default_everywhere():
+    """The live script and a bare fuse_event use the same, adopted rule."""
+    from scripts.run_live import build_parser
+    from src.fusion import CODE_FUSERS, DEFAULT_CODE_FUSER, SplitPassFuser
+    from src.live_ocr import EventReads, fuse_event
+
+    assert CODE_FUSERS[DEFAULT_CODE_FUSER] is SplitPassFuser
+    assert build_parser().parse_args([]).code_fuser == DEFAULT_CODE_FUSER
+    front, rear = TestSplitPassFuser.F, TestSplitPassFuser.B
+    frames = TestSplitPassFuser().part(front, 6, 0) + TestSplitPassFuser().part(rear, 2, 12)
+    reads = EventReads(code_reads={i: [r] for i, r in enumerate(frames)})
+    assert fuse_event(reads, CODE_FUSERS["whole-pass"]())[0].codes == (front,)      # two frames are too few
+    assert set(fuse_event(reads)[0].codes) == {front, rear}

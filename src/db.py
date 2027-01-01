@@ -636,12 +636,14 @@ def delete_pass(engine: Engine, pass_uid: str) -> None:
             conn.execute(truck_passes.delete().where(truck_passes.c.id == pid))
 
 
-def list_passes(engine: Engine, *, since: float | None = None, status: str | None = None,
-                limit: int = 100) -> list[dict]:
-    """Truck passes, newest first, as dicts (container_codes split into `codes`)."""
+def list_passes(engine: Engine, *, since: float | None = None, until: float | None = None,
+                status: str | None = None, limit: int | None = 100) -> list[dict]:
+    """Truck passes, newest first, as dicts (container_codes split into `codes`; limit None = all)."""
     q = select(truck_passes).order_by(truck_passes.c.entry_time.desc()).limit(limit)
     if since is not None:
         q = q.where(truck_passes.c.entry_time >= since)
+    if until is not None:
+        q = q.where(truck_passes.c.entry_time <= until)
     if status is not None:
         q = q.where(truck_passes.c.status == status)
     with transaction(engine) as conn:

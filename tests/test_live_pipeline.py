@@ -48,11 +48,15 @@ def recorder(engine, jobs):
 
 
 def code_reads(*codes_sizes, camera="557"):
+    """One camera's readings, codes in the order they face it; the truck box is
+    largest when the last code comes into view (front container, then rear)."""
     reads = EventReads()
+    peak = sum(n for _, _, n in codes_sizes[:-1])
     i = 0
     for code, size, n in codes_sizes:
         for _ in range(n):
-            reads.code_reads[(camera, i)] = [FrameRead(camera, i, "verified", code, size)]
+            reads.code_reads[(camera, i)] = [FrameRead(camera, i, "verified", code, size,
+                                                       box_px=1000 - 10 * abs(i - peak))]
             i += 1
     return reads
 

@@ -26,7 +26,6 @@ import argparse
 import csv
 import json
 import multiprocessing as mp
-import random
 import statistics
 import sys
 import time
@@ -42,11 +41,8 @@ from src.arrival_source import RecordedArrivals  # noqa: E402
 from src.db import init_schema, list_passes, make_engine, make_readonly_engine  # noqa: E402
 from src.evaluation import bootstrap_ci  # noqa: E402
 from src.gate_replay import add_readings, code_rule_errors, join_days, visit_from_label  # noqa: E402
-from src.image_source import SyntheticImageSource  # noqa: E402
-from src.ocr import MockOCRAdapter  # noqa: E402
 from src.router import UnstrictFIFOv2Router  # noqa: E402
 from src.simulation import DepotSimulation, GateConfig, SimulationConfig  # noqa: E402
-from src.synthetic_images import CLEAN, ContainerImageGenerator  # noqa: E402
 
 GATES = {name: tuple(GateConfig(g, m * 60.0, m * 10.0) for g, m in zip("ABC", minutes))
          for name, minutes in (("3/5/7 min", (3, 5, 7)), ("5/5/5 min", (5, 5, 5)))}
@@ -74,10 +70,8 @@ def run_one(task) -> dict:
     busy = part == "busy"
     r = DepotSimulation(
         config=SimulationConfig(duration_seconds=duration, warmup_seconds=WARMUP_S if busy else 0.0,
-                                arrival_rate_per_minute=rate or 1.0, gates=GATES[gates], seed=seed,
-                                image_config=CLEAN),
-        router=ROUTERS[router](seed), ocr=MockOCRAdapter(error_rate=0.05, rng=random.Random(seed)),
-        engine=engine, image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
+                                arrival_rate_per_minute=rate or 1.0, gates=GATES[gates], seed=seed),
+        router=ROUTERS[router](seed), engine=engine,
         arrivals=None if busy else RecordedArrivals(timed), write_clock=False,
     ).run()
     engine.dispose()

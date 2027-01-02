@@ -1,7 +1,7 @@
 """Score the frozen pipeline on the labelled 16–17 Nov test hours (run once).
 
 Reads results/test_replays/labels/labels.csv (the labelling sheet's
-export; see scripts/make_test_label_sheet.py) and writes:
+export) and writes:
 
     results/test_replays/scores/test_scores.md   results tables
     results/test_replays/scores/per_row.csv      outcome per row (no codes or plates)

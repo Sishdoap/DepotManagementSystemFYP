@@ -1,6 +1,6 @@
 """Gate routing algorithms for the depot traffic management system.
 
-Defines a Router abstract base class and five concrete implementations:
+Defines a Router abstract base class and five implementations:
 
     UnstrictFIFOv2Router    — FYP2 research contribution; plans the queue
                               against expected gate completion times and may
@@ -10,12 +10,10 @@ Defines a Router abstract base class and five concrete implementations:
     StrictFIFORouter        — baseline: head-of-queue to any free gate.
     RoundRobinRouter        — baseline: cycle gates A, B, C, A, B, C ...
     RandomRouter            — baseline: uniform random over gates.
-    ShortestQueueRouter     — baseline: pick the gate with fewest trucks
-                              (per-gate queues only; not evaluated).
 
 All routers are pure functions of state — they take a RouterState snapshot
 and return a Decision. They do not own queues, gates, or the database;
-the caller (simulator or dashboard) is responsible for state mutation.
+the caller (the simulator) is responsible for state mutation.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from __future__ import annotations
 import math
 import random
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 
@@ -45,8 +43,7 @@ class GateState:
 class RouterState:
     """Snapshot of the routing environment at decision time.
 
-    The router consumes this to pick a gate. The caller (simulator or
-    dashboard) is responsible for building it correctly.
+    The router consumes this to pick a gate. The caller (the simulator) is responsible for building it correctly.
     """
     gates: list[GateState]
     global_queue_length: int   # trucks waiting overall
@@ -71,7 +68,7 @@ class Router(ABC):
     None *by choice* — i.e. a gate was free but the router decided the head
     truck should wait. It is None otherwise. Only routers that can hold
     (UnstrictFIFOv2Router) ever set it; the simulator logs it so the
-    dashboard can show why a free gate isn't being used.
+    Gates page can show why a free gate isn't being used.
     """
 
     hold_reason: Optional[str] = None
@@ -427,29 +424,3 @@ class RandomRouter(Router):
             return None
         chosen = self._rng.choice(free)
         return Decision(gate_id=chosen.gate_id, reason="random: uniform over free gates")
-
-
-class ShortestQueueRouter(Router):
-    """Send to the gate with the fewest waiting trucks. Ties broken by gate_id.
-
-    Only meaningful with per-gate queues. Under the simulator's single global
-    queue every gate reports queue_length=0, so this degenerates to
-    StrictFIFO's alphabetical tie-break and produces identical results; it
-    is therefore excluded from the evaluation roster.
-    """
-
-    @property
-    def name(self) -> str:
-        return "ShortestQueue"
-
-    def choose(self, state: RouterState) -> Optional[Decision]:
-        if state.global_queue_length == 0:
-            return None
-        free = _free_gates(state)
-        if not free:
-            return None
-        chosen = min(free, key=lambda g: (g.queue_length, g.gate_id))
-        return Decision(
-            gate_id=chosen.gate_id,
-            reason=f"shortest queue: {chosen.queue_length} waiting",
-        )

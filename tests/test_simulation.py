@@ -11,13 +11,10 @@ root_dir = current_dir.parent
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from src.image_source import SyntheticImageSource
 from src.db import drop_schema, init_schema, make_engine
-from src.ocr import MockOCRAdapter
 from src.router import (
     RandomRouter,
     RoundRobinRouter,
-    ShortestQueueRouter,
     StrictFIFORouter,
     UnstrictFIFORouter,
     UnstrictFIFOv2Router,
@@ -28,7 +25,6 @@ from src.simulation import (
     SimulationConfig,
     SimulationResult,
 )
-from src.synthetic_images import CLEAN, ContainerImageGenerator
 
 
 def make_sim(*, router, seed=0, duration=600, arrival_rate=2.0, engine=None):
@@ -40,14 +36,11 @@ def make_sim(*, router, seed=0, duration=600, arrival_rate=2.0, engine=None):
         duration_seconds=duration,
         arrival_rate_per_minute=arrival_rate,
         seed=seed,
-        image_config=CLEAN,
     )
     return DepotSimulation(
         config=config,
         router=router,
-        ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(seed)),
         engine=engine,
-        image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
         fast_mode=True,
     )
 
@@ -100,14 +93,12 @@ class TestMetrics:
         init_schema(engine)
         config = SimulationConfig(
             duration_seconds=1800, arrival_rate_per_minute=2.0, seed=3,
-            image_config=CLEAN, warmup_seconds=600,
+            warmup_seconds=600,
         )
         warm = DepotSimulation(
             config=config,
             router=StrictFIFORouter(),
-            ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(3)),
             engine=engine,
-            image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(3))),
             fast_mode=True,
         ).run()
         # Same seed, same arrivals: warm-up only drops the first 10 minutes.
@@ -116,14 +107,12 @@ class TestMetrics:
     def test_warmup_must_be_shorter_than_run(self):
         engine = make_engine("sqlite:///:memory:")
         init_schema(engine)
-        config = SimulationConfig(duration_seconds=600, warmup_seconds=600, image_config=CLEAN)
+        config = SimulationConfig(duration_seconds=600, warmup_seconds=600)
         with pytest.raises(ValueError):
             DepotSimulation(
                 config=config,
                 router=StrictFIFORouter(),
-                ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(0)),
                 engine=engine,
-                image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(0))),
             )
 
     def test_utilization_counts_service_in_progress(self):
@@ -133,15 +122,12 @@ class TestMetrics:
         init_schema(engine)
         config = SimulationConfig(
             duration_seconds=600, arrival_rate_per_minute=2.0, seed=0,
-            image_config=CLEAN,
             gates=(GateConfig("A", mean_service_seconds=5000.0, std_service_seconds=1.0),),
         )
         result = DepotSimulation(
             config=config,
             router=StrictFIFORouter(),
-            ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(0)),
             engine=engine,
-            image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(0))),
             fast_mode=True,
         ).run()
         assert result.n_completed == 0
@@ -178,7 +164,6 @@ class TestRouterIntegration:
         lambda: UnstrictFIFOv2Router(),
         lambda: RoundRobinRouter(),
         lambda: RandomRouter(rng=random.Random(0)),
-        lambda: ShortestQueueRouter(),
     ])
     def test_router_completes_run(self, router_factory):
         sim = make_sim(router=router_factory())
@@ -189,7 +174,7 @@ class TestRouterIntegration:
 class TestGateBehavior:
     def test_gates_have_positive_utilization(self):
         # Over a long-enough run, all gates should be used at least once.
-        sim = make_sim(router=ShortestQueueRouter(), duration=1800, arrival_rate=3.0)
+        sim = make_sim(router=StrictFIFORouter(), duration=1800, arrival_rate=3.0)
         result = sim.run()
         for gate_id, util in result.per_gate_utilization.items():
             assert util > 0, f"Gate {gate_id} was never used"
@@ -241,14 +226,12 @@ class TestUnstrictFIFOv2Behavior:
         init_schema(engine)
         config = SimulationConfig(
             duration_seconds=7200, arrival_rate_per_minute=1.5, seed=seed,
-            image_config=CLEAN, gates=self.EVAL_GATES, warmup_seconds=600,
+            gates=self.EVAL_GATES, warmup_seconds=600,
         )
         return DepotSimulation(
             config=config,
             router=router,
-            ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(seed)),
             engine=engine,
-            image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
             fast_mode=True,
         ).run()
 
@@ -340,56 +323,11 @@ class TestDatabaseIntegration:
             rows = conn.execute(select(events)).all()
         assert len(rows) == result.n_arrivals
 
-    def test_container_readings_written(self):
+    def test_made_up_trucks_have_no_reading(self):
         engine = make_engine("sqlite:///:memory:")
         init_schema(engine)
-        sim = make_sim(router=StrictFIFORouter(), engine=engine)
-        result = sim.run()
-
+        make_sim(router=StrictFIFORouter(), engine=engine).run()
         from src.db import containers
-        from sqlalchemy import select
+        from sqlalchemy import func, select
         with engine.begin() as conn:
-            rows = conn.execute(select(containers)).all()
-        # Container readings happen at gate assignment, so they match completed
-        # gate-service starts. Should equal the number of trucks that made it
-        # to a gate, which is >= n_completed and <= n_arrivals.
-        assert len(rows) >= result.n_completed
-
-def _class_sim(*, seed=3, mix=None, factor=None, duration=3600, rate=1.0):
-    engine = make_engine("sqlite:///:memory:")
-    init_schema(engine)
-    config = SimulationConfig(duration_seconds=duration, arrival_rate_per_minute=rate, seed=seed,
-                              image_config=CLEAN, class_mix=mix, class_service_factor=factor)
-    return DepotSimulation(config=config, router=StrictFIFORouter(),
-                           ocr=MockOCRAdapter(error_rate=0.0, rng=random.Random(seed)), engine=engine,
-                           image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
-                           fast_mode=True)
-
-
-class TestCapacityClasses:
-    def test_mix_with_unit_factors_changes_nothing(self):
-        # classes draw from their own stream: arrivals and service draws stay the same
-        plain = _class_sim().run()
-        mixed = _class_sim(mix=(("heavy", 0.3), ("medium", 0.7))).run()
-        assert mixed.sojourn_times == plain.sojourn_times
-        assert mixed.n_arrivals == plain.n_arrivals
-
-    def test_classes_drawn_from_the_mix_and_scale_service(self):
-        sim = _class_sim(mix=(("heavy", 0.25), ("light", 0.75)),
-                         factor=(("heavy", 2.0), ("light", 0.5)), duration=4 * 3600)
-        seen = []
-        orig = sim._sample_service_time
-        sim._sample_service_time = lambda g, c="unknown": seen.append(c) or orig(g, c)
-        sim.run()
-        share = seen.count("heavy") / len(seen)
-        assert set(seen) == {"heavy", "light"} and 0.15 < share < 0.35
-        gc = sim.gate_configs["A"]
-        sim._rng_service = random.Random(0)
-        heavy = sim._sample_service_time("A", "heavy")
-        sim._rng_service = random.Random(0)
-        assert heavy == pytest.approx(2.0 * sim._sample_service_time("A", "other"))   # unlisted -> 1
-        assert gc.mean_service_seconds > 0
-
-    def test_bad_mix_rejected(self):
-        with pytest.raises(ValueError):
-            _class_sim(mix=(("heavy", -1.0), ("medium", 0.5)))
+            assert conn.execute(select(func.count()).select_from(containers)).scalar() == 0

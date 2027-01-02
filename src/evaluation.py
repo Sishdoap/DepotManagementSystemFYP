@@ -9,32 +9,27 @@ produces statistically defensible comparisons:
   - Mann-Whitney U tests pairwise vs unstrict FIFO (Bonferroni-corrected)
   - per-run raw data persisted to CSV for downstream plotting
 
-Designed for headless batch use; the dashboard (Component 8) does live
-visualization, this does post-hoc statistical analysis.
+Designed for headless batch use.
 """
 
 from __future__ import annotations
 
 import json
 import multiprocessing as mp
-import random
 import statistics
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 import numpy as np
 
-from src.image_source import SyntheticImageSource
 from src.db import init_schema, make_engine
-from src.ocr import MockOCRAdapter
 from src.router import Router
 from src.simulation import (
     DepotSimulation,
     GateConfig,
     SimulationConfig,
 )
-from src.synthetic_images import CLEAN, ContainerImageGenerator
 
 
 # --- Configuration ---
@@ -51,14 +46,9 @@ class EvaluationConfig:
         GateConfig("B", mean_service_seconds=90.0, std_service_seconds=15.0),
         GateConfig("C", mean_service_seconds=30.0, std_service_seconds=5.0),
     )
-    ocr_error_rate: float = 0.05
     n_workers: int = 0     # 0 = auto (os.cpu_count())
     seed_offset: int = 0   # seeds are seed_offset .. seed_offset + n_seeds - 1;
                            # tune parameters on a different offset than you evaluate on
-    # Capacity classes (see SimulationConfig): measured mix + assumed
-    # service-time factors. None = FYP1 behaviour (no classes).
-    class_mix: Optional[tuple[tuple[str, float], ...]] = None
-    class_service_factor: Optional[tuple[tuple[str, float], ...]] = None
 
 
 # --- Per-run output ---
@@ -85,8 +75,6 @@ class RunRecord:
     throughput_A: int
     throughput_B: int
     throughput_C: int
-    n_ocr_valid: int
-    n_recoveries: int
 
 
 # --- The worker function (must be module-level for multiprocessing) ---
@@ -106,16 +94,11 @@ def _run_one(args) -> RunRecord:
             duration_seconds=eval_config.duration_seconds,
             arrival_rate_per_minute=rate,
             seed=seed,
-            image_config=CLEAN,
             gates=eval_config.gates,
             warmup_seconds=eval_config.warmup_seconds,
-            class_mix=eval_config.class_mix,
-            class_service_factor=eval_config.class_service_factor,
         ),
         router=router_builder(seed),
-        ocr=MockOCRAdapter(error_rate=eval_config.ocr_error_rate, rng=random.Random(seed)),
         engine=engine,
-        image_source=SyntheticImageSource(ContainerImageGenerator(rng=random.Random(seed))),
         fast_mode=True,
     )
     r = sim.run()
@@ -147,8 +130,6 @@ def _run_one(args) -> RunRecord:
         throughput_A=r.per_gate_throughput.get("A", 0),
         throughput_B=r.per_gate_throughput.get("B", 0),
         throughput_C=r.per_gate_throughput.get("C", 0),
-        n_ocr_valid=r.n_ocr_valid,
-        n_recoveries=r.n_recoveries,
     )
 
 

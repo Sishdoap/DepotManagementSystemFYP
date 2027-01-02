@@ -16,16 +16,11 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src.db import (
-    EventRow,
     complete_event,
     drop_schema,
     init_schema,
     insert_container_reading,
     insert_event,
-    insert_vehicle_profile,
-    list_at_gate,
-    list_recent_containers,
-    list_waiting,
     make_engine,
     mean_service_time,
     recent_arrival_rate,
@@ -34,6 +29,31 @@ from src.db import (
     set_waiting_note,
     update_event_assignment,
 )
+
+
+def stored_tracks(engine, pass_uid):
+    """[(camera, track id, start, end)] stored with a pass, by start."""
+    from sqlalchemy import select
+    from src.db import pass_tracks as t, truck_passes as p
+    with engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(
+            select(t.c.camera, t.c.track_id, t.c.start, t.c.end).join(p, t.c.pass_id == p.c.id)
+            .where(p.c.pass_uid == pass_uid).order_by(t.c.start))]
+
+
+def events_with(engine, status):
+    """Gate events in a state, oldest first."""
+    from sqlalchemy import select
+    from src.db import events
+    with engine.connect() as conn:
+        return conn.execute(select(events).where(events.c.status == status).order_by(events.c.arrived_at)).all()
+
+
+def readings(engine):
+    from sqlalchemy import select
+    from src.db import containers
+    with engine.connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(select(containers))]
 
 
 @pytest.fixture
@@ -53,19 +73,19 @@ class TestEventLifecycle:
 
     def test_waiting_then_at_gate_then_done(self, engine):
         eid = insert_event(engine, plate="WX1234", arrived_at=1000.0)
-        assert len(list_waiting(engine)) == 1
-        assert len(list_at_gate(engine)) == 0
+        assert len(events_with(engine, "waiting")) == 1
+        assert len(events_with(engine, "at_gate")) == 0
 
         update_event_assignment(
             engine, eid, gate="A", assigned_at=1005.0,
             routing_reason="highest score (alpha=0.7)",
         )
-        assert len(list_waiting(engine)) == 0
-        assert len(list_at_gate(engine)) == 1
+        assert len(events_with(engine, "waiting")) == 0
+        assert len(events_with(engine, "at_gate")) == 1
 
         complete_event(engine, eid, departed_at=1020.0)
-        assert len(list_waiting(engine)) == 0
-        assert len(list_at_gate(engine)) == 0
+        assert len(events_with(engine, "waiting")) == 0
+        assert len(events_with(engine, "at_gate")) == 0
 
     def test_routing_reason_persisted(self, engine):
         eid = insert_event(engine, plate=None, arrived_at=1000.0)
@@ -73,14 +93,14 @@ class TestEventLifecycle:
             engine, eid, gate="C", assigned_at=1001.0,
             routing_reason="bootstrap: shortest queue",
         )
-        rows = list_at_gate(engine)
+        rows = events_with(engine, "at_gate")
         assert rows[0].routing_reason == "bootstrap: shortest queue"
 
     def test_waiting_ordered_by_arrival(self, engine):
         ids = []
         for t in [1003.0, 1001.0, 1002.0]:
             ids.append(insert_event(engine, plate=f"P{t}", arrived_at=t))
-        waiting = list_waiting(engine)
+        waiting = events_with(engine, "waiting")
         assert [w.arrived_at for w in waiting] == [1001.0, 1002.0, 1003.0]
 
 
@@ -93,8 +113,6 @@ class TestContainerReadings:
             raw_code="CSQU3054383",
             recovered_code="CSQU3054383",
             is_valid=True,
-            recovery_edits=0,
-            log_probability=-0.5,
             recorded_at=1010.0,
         )
         assert cid > 0
@@ -107,14 +125,12 @@ class TestContainerReadings:
             raw_code="CSQU3054384",     # OCR mis-read
             recovered_code="CSQU3054383",  # corrected
             is_valid=True,
-            recovery_edits=1,
-            log_probability=-7.5,
             recorded_at=1010.0,
         )
-        readings = list_recent_containers(engine)
-        assert len(readings) == 1
-        assert readings[0]["raw_code"] == "CSQU3054384"
-        assert readings[0]["recovered_code"] == "CSQU3054383"
+        got = readings(engine)
+        assert len(got) == 1
+        assert got[0]["raw_code"] == "CSQU3054384"
+        assert got[0]["recovered_code"] == "CSQU3054383"
 
     def test_inferred_reading_stores_status_and_size_type(self, engine):
         # Check digit computed rather than read: code kept, not marked valid.
@@ -125,13 +141,11 @@ class TestContainerReadings:
             raw_code="MEDU22918445G1",
             recovered_code="MEDU2291844",
             is_valid=False,
-            recovery_edits=1,
-            log_probability=None,
             recorded_at=1010.0,
             validation_status="inferred",
             size_type="45G1",
         )
-        reading = list_recent_containers(engine)[0]
+        reading = readings(engine)[0]
         assert reading["validation_status"] == "inferred"
         assert reading["size_type"] == "45G1"
         assert reading["is_valid"] == 0
@@ -146,35 +160,10 @@ class TestContainerReadings:
             raw_code="????1234567",
             recovered_code=None,
             is_valid=False,
-            recovery_edits=None,
-            log_probability=None,
             recorded_at=1010.0,
         )
-        readings = list_recent_containers(engine)
-        assert readings[0]["is_valid"] == 0
-
-
-class TestVehicleProfile:
-    def test_fyp1_profile_with_only_required_fields(self, engine):
-        # In FYP1, MMR/ALPR aren't run, so most fields are None.
-        eid = insert_event(engine, plate="WX1", arrived_at=1000.0)
-        pid = insert_vehicle_profile(
-            engine, event_id=eid, recorded_at=1010.0,
-        )
-        assert pid > 0
-
-    def test_fyp2_profile_with_all_fields(self, engine):
-        eid = insert_event(engine, plate=None, arrived_at=1000.0)
-        insert_vehicle_profile(
-            engine,
-            event_id=eid,
-            vehicle_class="truck",
-            make="Volvo",
-            model="FH16",
-            plate_recognized="WX1234",
-            plate_confidence=0.93,
-            recorded_at=1010.0,
-        )
+        got = readings(engine)
+        assert got[0]["is_valid"] == 0
 
 
 class TestThroughput:
@@ -241,13 +230,13 @@ class TestWaitingNote:
     def test_note_set_on_waiting_truck(self, engine):
         eid = insert_event(engine, plate="W1", arrived_at=100.0)
         set_waiting_note(engine, eid, "holding for gate C")
-        assert list_waiting(engine)[0].routing_reason == "holding for gate C"
+        assert events_with(engine, "waiting")[0].routing_reason == "holding for gate C"
 
     def test_note_ignored_once_assigned(self, engine):
         eid = insert_event(engine, plate="W1", arrived_at=100.0)
         update_event_assignment(engine, eid, gate="C", assigned_at=110.0, routing_reason="chosen")
         set_waiting_note(engine, eid, "holding for gate C")
-        assert list_at_gate(engine)[0].routing_reason == "chosen"
+        assert events_with(engine, "at_gate")[0].routing_reason == "chosen"
 
 
 class TestArrivalRate:
@@ -274,11 +263,11 @@ class TestSchemaPortability:
     def test_drop_and_recreate_idempotent(self, engine):
         # Insert data, drop, recreate, expect empty.
         insert_event(engine, plate="WX1", arrived_at=1000.0)
-        assert len(list_waiting(engine)) == 1
+        assert len(events_with(engine, "waiting")) == 1
 
         drop_schema(engine)
         init_schema(engine)
-        assert len(list_waiting(engine)) == 0
+        assert len(events_with(engine, "waiting")) == 0
 
     def test_init_schema_idempotent(self, engine):
         # Calling init_schema twice should not error or duplicate.
@@ -313,7 +302,8 @@ class TestTruckPasses:
         assert r["end_time"] - r["entry_time"] == 50
 
     def test_upsert_rewrites_same_pass(self, engine):
-        from src.db import list_passes, passes_with_code, upsert_pass
+        from src.db import list_passes, pass_containers, upsert_pass
+        from sqlalchemy import select
         p = self.profile(codes=("EMCU6461774", "MSKU3398188"))
         pid = upsert_pass(engine, p, status="provisional", source="live")
         p.codes = ("EMCU6461774",)
@@ -321,8 +311,8 @@ class TestTruckPasses:
         rows = list_passes(engine)
         assert len(rows) == 1 and rows[0]["status"] == "final"
         assert rows[0]["codes"] == ("EMCU6461774",)
-        assert passes_with_code(engine, "MSKU3398188") == []
-        assert [r["pass_uid"] for r in passes_with_code(engine, "EMCU6461774")] == [p.pass_uid]
+        with engine.connect() as conn:                          # the dropped container's row is gone
+            assert list(conn.execute(select(pass_containers.c.code)).scalars()) == ["EMCU6461774"]
 
     def test_filters_and_delete(self, engine):
         from src.db import delete_pass, list_passes, upsert_pass
@@ -338,25 +328,24 @@ class TestTruckPasses:
 
     def test_tracks_stored_replaced_and_deleted(self, engine):
         from datetime import datetime
-        from src.db import delete_pass, list_pass_tracks, upsert_pass
+        from src.db import delete_pass, upsert_pass
         from src.events import CameraPass
         t = datetime(2026, 11, 13, 11, 39, 0)
         p = self.profile(uid="a")
         tracks = [CameraPass("557", 3, t.replace(second=0), t.replace(second=40)),
                   CameraPass("561", 7, t.replace(second=2), t.replace(second=30))]
         upsert_pass(engine, p, status="provisional", source="replay", tracks=tracks)
-        assert list_pass_tracks(engine) == {}                      # finals only by default
-        got = list_pass_tracks(engine, status=None)["a"]
-        assert [(r["camera"], r["track_id"]) for r in got] == [("557", 3), ("561", 7)]
-        assert got[1]["end"] - got[1]["start"] == 28
+        got = stored_tracks(engine, "a")
+        assert [r[:2] for r in got] == [("557", 3), ("561", 7)]
+        assert got[1][3] - got[1][2] == 28
         # rewritten as final without tracks: the stored ones stay
         upsert_pass(engine, p, status="final", source="replay")
-        assert len(list_pass_tracks(engine)["a"]) == 2
+        assert len(stored_tracks(engine, "a")) == 2
         # with tracks: replaced
         upsert_pass(engine, p, status="final", source="replay", tracks=tracks[1:])
-        assert [r["camera"] for r in list_pass_tracks(engine)["a"]] == ["561"]
+        assert [r[0] for r in stored_tracks(engine, "a")] == ["561"]
         delete_pass(engine, "a")
-        assert list_pass_tracks(engine, status=None) == {}
+        assert stored_tracks(engine, "a") == []
 
     def test_bad_status_rejected(self, engine):
         from src.db import upsert_pass
@@ -383,7 +372,7 @@ class TestReadonlyEngine:
             insert_event(ro, plate="X", arrived_at=1.0)
         # the writer is unaffected and the row count unchanged
         insert_event(rw, plate="WX5678", arrived_at=1001.0)
-        assert len(list_waiting(ro)) == 2
+        assert len(events_with(ro, "waiting")) == 2
         ro.dispose()
         rw.dispose()
 

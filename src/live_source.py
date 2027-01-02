@@ -15,10 +15,9 @@ Instead it follows the files scripts/record_streams.py writes
   recorder closes a segment before opening the next (src/recording.py),
   so by then every byte is on disk.
 - `CameraFollower` walks a camera's files in time order and yields every
-  `sample_every`-th decoded frame (20 fps / 5 = the 4 fps the batch
-  tracker samples) with a time `t` in seconds since the first file's
-  start, continuous across hourly files. The batch pipeline's `t` is the
-  frame index / fps within one file; the same is used here within each
+  `sample_every`-th decoded frame (20 fps / 5 = 4 fps) with a time `t` in seconds since the first file's
+  start, continuous across hourly files. `t` is the
+  frame index / fps within a
   file, plus the file's start offset from its name (1 s resolution — well
   inside the 2 s clock tolerance of event assembly).
 
@@ -117,8 +116,7 @@ def camera_files(root, camera: str) -> list[tuple[RecordingInfo, Path]]:
 def replay_files(folders) -> dict[str, list[Path]]:
     """{camera: files oldest first} under hour and/or day folders, for a multi-hour replay.
 
-    Unlike src.footage.find_recordings (one file per camera per folder), a
-    camera may have several files per folder: the hours of a day folder, or
+    A camera may have several files per folder: the hours of a day folder, or
     two files in one hour after a reconnect. A file listed under two of the
     folders counts once. Gaps between files (PC off) stay gaps: the
     follower's time jumps with the next file's start. Both our own names

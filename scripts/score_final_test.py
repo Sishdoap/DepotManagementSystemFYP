@@ -1,7 +1,6 @@
 """Score the final test (24-26 Dec 2026): two frozen versions on the same labels.
 
-Inputs: the labelling sheet's export, key.csv (row -> entry of each version,
-written by scripts/make_final_label_sheet.py) and both versions' replay
+Inputs: the labelling sheet's export, key.csv (row -> entry of each version) and both versions' replay
 databases. Outcome definitions are those of src/label_scoring.py.
 
 How entries are counted (set before any score was seen):
@@ -42,7 +41,7 @@ for p in (root_dir, current_dir):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import make_test_label_sheet as base
+from src.label_rows import PRED, load_passes, predictions, read_csv
 from src.label_scoring import (CODE_LEVELS, OUTCOMES, REAL, SCORED, code_outcome, codes_at_level,
                                is_yes, pass_category, plate_outcome)
 from src.vehicle_type import reported_class
@@ -59,7 +58,6 @@ DERIVED_TRAILERS = {"2026-12-25_1000-01", "2026-12-25_1000-08", "2026-12-25_1000
                     "2026-12-25_1200-06", "2026-12-26_1200-09", "2026-12-26_1100-12",
                     "2026-12-24_1000-17", "2026-12-25_1500-08", "2026-12-25_0900-03",
                     "2026-12-24_1100-03"}
-PRED = [c for c in base.LABEL_COLUMNS if c.startswith("pred_")]
 
 
 def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
@@ -229,11 +227,10 @@ def load_predictions(test: Path, key: list[dict]) -> dict:
     preds = {v: {} for v in VERSIONS}
     for v in VERSIONS:
         for hour in sorted({k["hour"] for k in key}):
-            by_uid = {p["pass_uid"]: p for p in base.load_passes(test / v / hour / "check.db")}
+            by_uid = {p["pass_uid"]: p for p in load_passes(test / v / hour / "check.db")}
             for k in key:
                 if k["hour"] == hour and k[f"{v}_uid"]:
-                    row = base.prefilled_row(hour, 0, by_uid.pop(k[f"{v}_uid"]))
-                    preds[v][k["row"]] = {c: str(row[c]) for c in PRED}
+                    preds[v][k["row"]] = predictions(by_uid.pop(k[f"{v}_uid"]))
             if by_uid:
                 raise ValueError(f"{v} {hour}: {len(by_uid)} entries are not in key.csv")
     return preds
@@ -248,8 +245,8 @@ def main():
                     help="Score these rows as duplicates instead (sensitivity check; labels are not changed).")
     args = ap.parse_args()
 
-    rows = base.read_csv(Path(args.labels))
-    key = base.read_csv(Path(args.test_dir) / "labels" / "key.csv")
+    rows = read_csv(Path(args.labels))
+    key = read_csv(Path(args.test_dir) / "labels" / "key.csv")
     if {r["row"] for r in rows} != {k["row"] for k in key}:
         sys.exit("labels and key.csv do not list the same rows")
     if any(not is_yes(r["checked"]) or pass_category(r) == "unlabelled" for r in rows):

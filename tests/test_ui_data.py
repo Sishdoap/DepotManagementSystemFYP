@@ -139,8 +139,7 @@ def sim_engine():
     e1 = insert_event(eng, plate="WXA1111", arrived_at=100.0)
     update_event_assignment(eng, e1, gate="A", assigned_at=130.0, routing_reason="fastest gate")
     insert_container_reading(eng, event_id=e1, raw_code="TGCU532OO32", recovered_code="TGCU5320032",
-                             is_valid=True, validation_status="recovered", recovery_edits=2,
-                             log_probability=None, recorded_at=101.0)
+                             is_valid=True, validation_status="recovered", recorded_at=101.0)
     complete_event(eng, e1, departed_at=310.0)
     record_throughput_sample(eng, gate_id="A", completed_at=310.0, service_time=180.0)
     e2 = insert_event(eng, plate="WXB2222", arrived_at=400.0)
@@ -171,7 +170,7 @@ class TestGateView:
         assert v["avg_wait_s"] == 30.0
         r = v["reads"][0]   # raw OCR and recovered code are reported separately
         assert r["raw"] == "TGCU532OO32" and r["final"] == "TGCU5320032"
-        assert r["status"] == "recovered" and r["edits"] == 2 and r["gate"] == "A"
+        assert r["status"] == "recovered" and r["gate"] == "A"
 
     def test_history_buckets_by_minutes_ago(self, sim_engine):
         v = ui_data.gate_view(sim_engine, history_min=10)

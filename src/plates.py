@@ -1,8 +1,7 @@
 """Malaysian licence plates from OCR fragments, fused per truck (FR4).
 
-Baseline without a trained plate detector: scripts/read_plates.py runs
-PaddleOCR on the truck crop of every frame and stores each text fragment
-with its position; this module turns a frame's fragments into plate
+Works without a trained plate detector: PaddleOCR reads the truck crop
+(src/live_ocr.py) and gives each text fragment with its position; this module turns a frame's fragments into plate
 candidates and fuses them per truck.
 
 What the footage shows (2026-11-02):
@@ -245,15 +244,3 @@ def fuse_plates(reads: Iterable[PlateRead], kind: str, *, min_support: int = 2) 
     return FusedPlate(top, n, len(all_frames), tuple(sorted(cams[top])),
                       note=f"also read: {', '.join(others)}" if others else "",
                       evidence=best[top])
-
-
-def load_plate_fragments(path) -> dict[tuple[int, str, int], list[Fragment]]:
-    """Read scripts/read_plates.py output: {(event, camera, frame): [Fragment, ...]}."""
-    import csv
-
-    frames: dict[tuple[int, str, int], list[Fragment]] = defaultdict(list)
-    with open(path) as f:
-        for r in csv.DictReader(f):
-            frames[(int(r["event"]), r["camera"], int(r["frame"]))].append(Fragment(
-                r["text"], float(r["conf"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2"))))
-    return dict(frames)

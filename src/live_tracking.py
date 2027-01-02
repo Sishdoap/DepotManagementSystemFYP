@@ -1,21 +1,19 @@
 """Detect and track trucks on several live cameras with one detector (live mode).
 
-scripts/track_trucks.py runs one process per video, each with its own
-YOLO model calling `model.track(frame, persist=True)`. Live, five such
+The usual way is one process per video, each with its own YOLO model
+calling `model.track(frame, persist=True)`. Live, five such
 processes would each hold a CUDA context next to PaddleOCR and the user's
 snapshot recorder on one 16 GB GPU — the memory squeeze that froze the PC
 on 2026-11-13. So here one `Detector` serves every camera (frames are
 batched across cameras) and each camera keeps its own ByteTrack state.
 Ultralytics' tracking callback does the same per frame: run the detector,
 then `tracker.update(boxes)`, and report the tracker's boxes with their
-track ids — so the tracks match the batch tracker's (same model, imgsz,
-confidence threshold, classes and tracker config).
+track ids — so the tracks match `model.track`'s.
 
 Per tracked detection the frame processor also
 - classifies the vehicle type (src.vehicle_type, RGB crop = box + 10%)
   on cameras that are not ignored, when the box's short side is at least
-  `min_type_px` — the same frames scripts/classify_events.py uses — and,
-  on camera 561, the truck make from the same crops (src.truck_make);
+  `min_type_px`, and, on camera 561, the truck make from the same crops (src.truck_make);
 - saves the crop for OCR (`CropSpool`) when the box is big enough for
   codes or plates on that camera's role (src.live_ocr).
 

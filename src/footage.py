@@ -11,18 +11,17 @@ naming schemes exist:
         one folder per hour
 
 Either way the date/time in the name is when the recording started and the
-RTSP port is used as the camera id. `find_recordings` collects one folder
-of simultaneous recordings for the pipeline scripts.
+RTSP port is used as the camera id.
 
 This module stays free of model code so it can be unit-tested; detection
-itself lives in scripts/scan_trucks.py.
+itself lives in src/live_tracking.py.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import median
 from typing import Iterable, Optional
@@ -54,25 +53,6 @@ def parse_recording_name(name: str) -> Optional[RecordingInfo]:
     else:
         return None
     return RecordingInfo(port, datetime(int(y), int(mo), int(d), int(h), int(mi), int(s)))
-
-
-def find_recordings(videos_dir) -> dict[str, Path]:
-    """{camera: video file} for one folder of simultaneous recordings.
-
-    Takes .mp4 and .mkv files whose names parse. A camera with two files
-    (our recorder starts a new file after a dropped connection) is an error
-    rather than a silent pick: the pipeline treats each file as the whole
-    period, so the caller must choose.
-    """
-    found: dict[str, list[Path]] = {}
-    for p in sorted(Path(videos_dir).expanduser().iterdir()):
-        if p.suffix.lower() in VIDEO_SUFFIXES and (info := parse_recording_name(p.name)):
-            found.setdefault(info.camera, []).append(p)
-    dup = {cam: ps for cam, ps in found.items() if len(ps) > 1}
-    if dup:
-        detail = "; ".join(f"{cam}: {', '.join(p.name for p in ps)}" for cam, ps in sorted(dup.items()))
-        raise ValueError(f"more than one recording per camera in {videos_dir} ({detail})")
-    return {cam: ps[0] for cam, ps in found.items()}
 
 
 @dataclass(frozen=True)
@@ -118,30 +98,6 @@ class TruckPass:
     def best(self) -> Detection:
         """The detection where the truck appears largest (best for reading text)."""
         return max(self.detections, key=lambda d: (d.area, d.conf))
-
-
-def group_into_passes(
-    detections: Iterable[Detection],
-    *,
-    max_gap_seconds: float = 5.0,
-    min_detections: int = 2,
-) -> list[TruckPass]:
-    """Group per-frame detections from one camera into truck passes.
-
-    Detections are sorted by time; a new pass starts whenever more than
-    `max_gap_seconds` pass without a detection. This assumes one truck in
-    view at a time, which holds at a single-lane gate. Passes with fewer
-    than `min_detections` sampled frames are dropped as likely false
-    positives (e.g. one frame where a parked van looks like a truck).
-    """
-    passes: list[TruckPass] = []
-    current: Optional[TruckPass] = None
-    for det in sorted(detections, key=lambda d: d.t):
-        if current is None or det.t - current.end > max_gap_seconds:
-            current = TruckPass()
-            passes.append(current)
-        current.detections.append(det)
-    return [p for p in passes if len(p.detections) >= min_detections]
 
 
 def group_by_track(detections: Iterable[Detection]) -> list[TruckPass]:
@@ -224,34 +180,8 @@ def pass_rejections(
     return reasons
 
 
-def keep_entry_lane_passes(
-    passes: Iterable[TruckPass],
-    config: "CameraConfig",
-    *,
-    min_lane_fraction: float = 0.5,
-) -> list[TruckPass]:
-    """Drop passes that are not trucks in this camera's entry lane (see pass_rejections)."""
-    return [p for p in passes
-            if not pass_rejections(p, config, min_lane_fraction=min_lane_fraction)]
-
-
-def load_tracks_csv(path) -> dict[str, list[Detection]]:
-    """Read scripts/track_trucks.py output into {camera id: [Detection, ...]}."""
-    import csv
-
-    by_camera: dict[str, list[Detection]] = {}
-    with open(path) as f:
-        for r in csv.DictReader(f):
-            by_camera.setdefault(r["camera"], []).append(Detection(
-                t=float(r["t"]), frame=int(r["frame"]), label=r["label"], conf=float(r["conf"]),
-                box=tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2")),
-                track_id=int(r["track_id"]),
-            ))
-    return by_camera
-
-
 class TrackWriter:
-    """Writes tracked detections as they come, in the format load_tracks_csv reads.
+    """Writes tracked detections as they come, one row per box.
 
     With the tracks saved, event rules can be changed and checked in seconds
     instead of decoding the hour again. Holds no plates or images.
@@ -299,21 +229,7 @@ def wall_clock(info: RecordingInfo, seconds: float, offset_seconds: float = 0.0)
     return info.started_at + timedelta(seconds=seconds + offset_seconds)
 
 
-# The cameras burn "MM-DD-YYYY Day HH:MM:SS" into the top-left corner, e.g.
-# "08-12-2026 Wed 09:22:10" on 12 Aug 2026. Only the time is used: the date
-# comes from the filename, and OCR often merges or drops the separators.
-_OVERLAY_TIME_RE = re.compile(r"(\d{2})[:.;](\d{2})[:.;](\d{2})(?!\d)")
 
-
-def parse_overlay_time(text: str) -> Optional[time]:
-    """Time of day from OCR of the burned-in clock; None if not found."""
-    m = _OVERLAY_TIME_RE.search(text.replace(" ", ""))
-    if not m:
-        return None
-    h, mi, s = (int(g) for g in m.groups())
-    if h > 23 or mi > 59 or s > 59:
-        return None
-    return time(h, mi, s)
 
 # --- Camera configuration -------------------------------------------------
 
@@ -383,7 +299,7 @@ class CameraConfig:
                    function: ((from video second, offset), ...), sorted.
                    A step function rather than offset + drift because the
                    measured offsets are flat except for one jump, when the
-                   streams dropped frames (scripts/measure_clock_offsets.py).
+                   streams dropped frames.
     """
     camera: str
     role: str
@@ -439,8 +355,7 @@ def load_camera_configs(path, videos_dir=None) -> dict[str, CameraConfig]:
     The clock offsets in cameras.yaml belong to the 12 Aug recording; every
     recording has its own (the start time in the filename and the camera's
     burned-in clock differ by a few seconds, differently each time). If
-    `videos_dir` holds a `clock_offsets.yaml` (written by
-    scripts/measure_clock_offsets.py --write), its offsets replace the
+    `videos_dir` holds a `clock_offsets.yaml`, its offsets replace the
     configured ones: `{camera: offset}` or `{camera: [[from s, offset], ...]}`.
 
     Files of our own recorder without a measured offset get zero, not the

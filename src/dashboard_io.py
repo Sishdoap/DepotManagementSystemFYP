@@ -1,81 +1,41 @@
-"""Helpers for sharing live state between the simulator and the dashboard.
+"""Pictures and status files the live run and the gate replay write for the web pages.
 
-The simulator writes synthetic frames to disk; the dashboard reads them.
-This lets the two run as independent processes communicating only through
-files and the database.
+The programs run as independent processes and communicate only through
+these files and the database.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 DEFAULT_FRAME_DIR = Path("frames")
 
 
-def write_gate_frame(
-    gate_id: str,
-    image: np.ndarray,
-    *,
-    frame_dir: Path | str = DEFAULT_FRAME_DIR,
-    annotation: Optional[str] = None,
-    bounding_box: Optional[tuple[int, int, int, int]] = None,
-) -> None:
-    """Save the latest synthetic image for a gate so the dashboard can show it.
+def write_gate_frame(gate_id: str, picture: Optional[Path], *, frame_dir: Path | str = DEFAULT_FRAME_DIR,
+                     annotation: str = "") -> None:
+    """Show `picture` (grey when there is none) at a gate, with `annotation` along the bottom.
 
-    Writes are atomic: we save to a .tmp file first, then rename. The rename
-    is atomic on the same filesystem, so any concurrent reader sees either
-    the previous complete frame or the new complete frame — never a partial
-    file. Without this, a fast dashboard refresh during a write yields a
-    truncated PNG and PIL throws OSError.
+    Saved to a .tmp file first and then renamed: the rename is atomic, so the
+    Gates page reads either the previous picture or the new one, never half
+    a file.
     """
-    import os
     frame_dir = Path(frame_dir)
     frame_dir.mkdir(parents=True, exist_ok=True)
-
-    img = Image.fromarray(image)
-
-    # Draw the bounding box first, so the annotation strip overlays it cleanly
-    # if there happens to be overlap.
-    if bounding_box is not None:
-        from PIL import ImageDraw
-        draw = ImageDraw.Draw(img)
-        x, y, w, h = bounding_box
-        # Three-pixel-wide green box. Pillow doesn't natively support "width"
-        # on rectangle outlines, so we draw concentric rectangles for thickness.
-        for offset in range(3):
-            draw.rectangle(
-                [x - offset, y - offset, x + w + offset, y + h + offset],
-                outline=(0, 255, 0),
-            )
-
+    img = Image.open(picture).convert("RGB") if picture else Image.new("RGB", (640, 360), (40, 40, 40))
     if annotation:
-        from PIL import ImageDraw
         draw = ImageDraw.Draw(img)
-        draw.rectangle([5, img.height - 25, img.width - 5, img.height - 5],
-                       fill=(0, 0, 0, 200))
+        draw.rectangle([5, img.height - 25, img.width - 5, img.height - 5], fill=(0, 0, 0, 200))
         draw.text((10, img.height - 22), annotation, fill=(0, 255, 0))
-
     final_path = frame_dir / f"gate_{gate_id}.png"
     tmp_path = final_path.with_name(final_path.name + ".tmp")
     img.save(tmp_path, format="PNG")
     os.replace(tmp_path, final_path)
-
-
-def read_gate_frame(
-    gate_id: str,
-    *,
-    frame_dir: Path | str = DEFAULT_FRAME_DIR,
-) -> Optional[bytes]:
-    """Read the latest frame for a gate. Returns None if no frame exists."""
-    path = Path(frame_dir) / f"gate_{gate_id}.png"
-    if not path.exists():
-        return None
-    return path.read_bytes()
 
 
 def clear_frames(frame_dir: Path | str = DEFAULT_FRAME_DIR) -> None:
@@ -87,16 +47,15 @@ def clear_frames(frame_dir: Path | str = DEFAULT_FRAME_DIR) -> None:
         p.unlink()
 
 # --- Depot cameras (FYP2 live mode) ------------------------------------------
-# scripts/run_live.py writes these files; scripts/depot_dashboard.py reads them.
+# scripts/run_live.py writes these files; src/ui_data.py reads them.
 # Same rule as above: every write goes to a temp file first, then an atomic
-# rename, so the dashboard never reads half a JPEG.
+# rename, so a page never gets half a JPEG.
 
 DEFAULT_LIVE_DIR = Path("frames/live")
 PREVIEW_MAX_SIDE = 1920   # px; the Cameras page shows one picture per row, 1280 looked soft there
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    import os
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
@@ -133,16 +92,6 @@ def write_camera_preview(camera: str, image_bgr: np.ndarray, boxes=(), *,
     path = Path(live_dir) / f"cam_{camera}.jpg"
     _atomic_write(path, _jpeg(img, max_side))
     return path
-
-
-def read_camera_preview(camera: str, *, live_dir: Path | str = DEFAULT_LIVE_DIR
-                        ) -> tuple[Optional[bytes], Optional[float]]:
-    """(JPEG bytes, file modification time) of a camera's latest preview, or (None, None)."""
-    path = Path(live_dir) / f"cam_{camera}.jpg"
-    try:
-        return path.read_bytes(), path.stat().st_mtime
-    except FileNotFoundError:
-        return None, None
 
 
 def thumbnail_path(pass_uid: str, camera: str, *, live_dir: Path | str = DEFAULT_LIVE_DIR) -> Path:

@@ -39,8 +39,7 @@ read has no characters to compare.
 
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import Iterable, Optional, Sequence
 
 from .fusion import FrameRead, best_reading
@@ -52,7 +51,6 @@ LEVELS = {
     "inferred": {VERIFIED, RECOVERED, INFERRED},
 }
 OUTCOMES = ("correct", "partial", "wrong", "missed", "false_code", "correct_none")
-CONTAINER_OUTCOMES = ("correct", "partial", "wrong", "missed")
 
 
 def _as_set(truth) -> frozenset:
@@ -106,50 +104,6 @@ def at_level(reads: Iterable[FrameRead], level: str) -> list[FrameRead]:
     """Readings with every status below `level` turned into failures."""
     allowed = LEVELS[level]
     return [r if r.status in allowed else replace(r, status=FAILED, code=None) for r in reads]
-
-
-@dataclass
-class Tally:
-    """Outcome counts plus character accuracies for one row of the table."""
-    counts: Counter = field(default_factory=Counter)
-    char_accs: list[float] = field(default_factory=list)
-
-    def add(self, pred: Optional[str], truth) -> str:
-        """Score one frame."""
-        o = outcome(pred, truth)
-        self.counts[o] += 1
-        self._char(pred and [pred], truth)
-        return o
-
-    def add_vehicle(self, preds: Sequence[str], truth) -> str:
-        """Score one vehicle's fused codes."""
-        o = vehicle_outcome(preds, truth)
-        self.counts[o] += 1
-        self._char(preds, truth)
-        return o
-
-    def _char(self, preds, truth) -> None:
-        truth = _as_set(truth)
-        for p in preds or []:
-            if truth:
-                self.char_accs.append(max(char_accuracy(p, t) for t in truth))
-
-    @property
-    def with_container(self) -> int:
-        return sum(self.counts[k] for k in CONTAINER_OUTCOMES)
-
-    @property
-    def without_container(self) -> int:
-        return self.counts["false_code"] + self.counts["correct_none"]
-
-    def rate(self, key: str) -> Optional[float]:
-        """Share of container cases (correct/wrong/missed) or of no-container cases."""
-        n = self.without_container if key in ("false_code", "correct_none") else self.with_container
-        return self.counts[key] / n if n else None
-
-    @property
-    def mean_char_accuracy(self) -> Optional[float]:
-        return sum(self.char_accs) / len(self.char_accs) if self.char_accs else None
 
 
 def best_at_level(rotation_reads: Sequence[FrameRead], level: str) -> FrameRead:

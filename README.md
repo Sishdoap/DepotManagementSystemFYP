@@ -35,9 +35,6 @@ tested in simulation, including on the arrival times of real trucks.
 | Web interface | HTML, CSS and JavaScript, Python standard library server | Overview, live cameras, truck records, visit search and gates |
 | Live video | MediaMTX (separate program) | Passes the camera streams to the browser; optional |
 
-The FYP1 code localiser (CCLN, ResNet-50) is still used for still photographs and
-the simulator demo. On video, reading the whole truck picture worked better.
-
 ## Results
 
 Tested on labelled footage from one depot, with 95% confidence intervals in
@@ -139,6 +136,6 @@ python scripts/plot_evaluation.py    # plots and tables in results/plots/
 | `src/` | The system itself: detection, OCR, fusion, routing, simulation, database, web server |
 | `scripts/` | Programs to run: live pipeline, interface, evaluation and scoring |
 | `web/` | Web interface pages |
-| `tests/` | Automated tests (739) |
+| `tests/` | Automated tests (626) |
 | `config/` | Camera roles and the frozen test settings |
 | `results/` | Created when the evaluation scripts run; not stored in the repository |

@@ -16,7 +16,7 @@ if str(root_dir) not in sys.path:
 
 from src.vehicle_type import (
     CLASSES, UNKNOWN, FrameType, UltralyticsVehicleTypeClassifier, fuse_vehicle_type,
-    label_to_class, load_frame_types, reported_class, sha256_of, single_frame_type,
+    reported_class, sha256_of,
     truck_or_light, vehicle_height, apply_height,
 )
 
@@ -58,17 +58,6 @@ class TestTruckOrLight:
             reported_class("bicycle")
 
 
-class TestLabels:
-    def test_sheet_words_map_to_classes(self):
-        assert label_to_class("container_truck") == "container_carrier"
-        assert label_to_class("box_lorry") == "box_truck"
-        assert label_to_class(" Light_Vehicle ") == "light_vehicle"
-
-    def test_blank_or_unknown_label(self):
-        assert label_to_class("") is None
-        assert label_to_class("forklift") is None
-
-
 class TestFuse:
     def test_mean_over_frames_beats_a_bad_frame(self):
         frames = [ft("561", 0, container_carrier=0.9, box_truck=0.1),
@@ -103,23 +92,6 @@ class TestFuse:
     def test_no_frames(self):
         out = fuse_vehicle_type([])
         assert out.vehicle_type == UNKNOWN and out.frames == 0
-
-    def test_single_frame_uses_largest_box(self):
-        frames = [ft("561", 0, box_px=800, tanker=1.0), ft("561", 1, box_px=1500, box_truck=0.9, other=0.1),
-                  ft("557", 2, box_px=3000, other=1.0)]
-        assert single_frame_type(frames, "561").vehicle_type == "box_truck"
-        assert single_frame_type(frames).vehicle_type == "other"
-        assert single_frame_type(frames, "560").vehicle_type == UNKNOWN
-
-
-def test_load_frame_types(tmp_path):
-    path = tmp_path / "frames.csv"
-    path.write_text("event,camera,track_id,frame,box_px," + ",".join(CLASSES) + "\n"
-                    "3,561,7,120,900,0.1,0,0.8,0.05,0.05\n")
-    out = load_frame_types(path)
-    assert list(out) == [3]
-    f = out[3][0]
-    assert (f.camera, f.frame, f.box_px, f.top) == ("561", 120, 900.0, "box_truck")
 
 
 class TestClassifier:

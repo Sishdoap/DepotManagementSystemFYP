@@ -2,8 +2,8 @@
 
 `DepotSimulation` asks an `ArrivalSource` for trucks:
 
-    PoissonArrivals   random arrivals at a fixed rate (all evaluations up to
-                      Dec 2026); every truck needs an inspection.
+    PoissonArrivals   random arrivals at a fixed rate; every truck needs an
+                      inspection.
     RecordedArrivals  a fixed list, e.g. the vehicles the depot cameras saw
                       on 24-26 Dec 2026 (src/gate_replay.py).
 
@@ -22,15 +22,30 @@ from __future__ import annotations
 import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterator, Optional, Sequence
+
+
+@dataclass(frozen=True)
+class TruckReading:
+    """What the recognition system read of a recorded truck, for the Gates page."""
+    code: Optional[str] = None          # main container code
+    status: str = "failed"              # verified | recovered | inferred | failed
+    size_type: Optional[str] = None
+    picture: Optional[Path] = None
+
+    @property
+    def is_confirmed(self) -> bool:
+        """The check digit was read and agrees with the code."""
+        return self.status in ("verified", "recovered")
 
 
 @dataclass(frozen=True)
 class Arrival:
     """One truck reaching the depot."""
-    label: str                          # what the dashboard shows as its plate
-    capacity_class: str = "unknown"
+    label: str                          # what the Gates page shows as its plate
     has_container: bool = True          # False: bypass gate, no inspection
+    reading: Optional[TruckReading] = None   # None: a made-up truck
 
 
 class ArrivalSource(ABC):
@@ -44,29 +59,17 @@ class ArrivalSource(ABC):
 class PoissonArrivals(ArrivalSource):
     """Endless random arrivals with exponential gaps.
 
-    Each random quantity has its own stream, so switching the class mix on
-    leaves the arrival times of the same seed unchanged.
+    Gaps and plates have their own random streams, so neither disturbs the other.
     """
 
-    def __init__(self, rate_per_minute: float, *, rng_gaps: random.Random, rng_plates: random.Random,
-                 rng_class: random.Random, class_mix: Optional[Sequence[tuple[str, float]]] = None):
+    def __init__(self, rate_per_minute: float, *, rng_gaps: random.Random, rng_plates: random.Random):
         self._mean_gap_s = 60.0 / rate_per_minute
-        self._rng_gaps, self._rng_plates, self._rng_class = rng_gaps, rng_plates, rng_class
-        self._names, self._shares = None, None
-        if class_mix:
-            names, shares = zip(*class_mix)
-            if any(s < 0 for s in shares) or sum(shares) <= 0:
-                raise ValueError(f"class_mix needs non-negative shares with a positive sum, got {class_mix}")
-            self._names, self._shares = list(names), list(shares)
+        self._rng_gaps, self._rng_plates = rng_gaps, rng_plates
 
     def arrivals(self) -> Iterator[tuple[float, Arrival]]:
         while True:
             gap = self._rng_gaps.expovariate(1.0 / self._mean_gap_s)
-            yield gap, Arrival(
-                label=f"W{self._rng_plates.randint(1000, 9999)}",
-                capacity_class=(self._rng_class.choices(self._names, weights=self._shares)[0]
-                                if self._names else "unknown"),
-            )
+            yield gap, Arrival(label=f"W{self._rng_plates.randint(1000, 9999)}")
 
 
 class RecordedArrivals(ArrivalSource):

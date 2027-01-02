@@ -8,18 +8,18 @@ the database (src/db.py truck_passes):
   `add_crop`).
 - On each assembler update, *provisional* events are written straight
   away with what is known without OCR (cameras, times, vehicle type so
-  far), so a dashboard can show a truck while it is still in view. An
+  far), so the web page can show a truck while it is still in view. An
   event that was provisional and has disappeared (the assembler split or
   joined passes differently once more tracks ended) is deleted.
 - A provisional event is written as "provisional" while the truck is in
   view and as "left" once it has left every camera (LiveUpdate.in_view),
-  so the dashboard can show its card before the event is final. Its crops
+  so the web page can show its card before the event is final. Its crops
   so far are submitted as a `PrefetchJob` whenever they change, so the OCR
   process reads ahead (src.live_ocr.OcrService); the final readings are
   unchanged.
 - *Final* events get a thumbnail per camera (`thumbnail(uid, crop)`,
   the largest crop; on 561 the frame the make was read from — `thumbnails`
-  — for the dashboard's profile card) and are submitted
+  — for the web page's profile card) and are submitted
   for OCR (`submit(job)`; in
   scripts/run_live.py a separate process with PaddleOCR). OCR is the slow
   step, so it runs off the main loop.
@@ -46,7 +46,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Callable, Optional
 
 from .db import delete_pass, upsert_pass

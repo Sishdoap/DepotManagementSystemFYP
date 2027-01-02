@@ -18,19 +18,18 @@ capacity class — first as "provisional" while the truck is in view, then
                                    OCR process (PaddleOCR, src.live_ocr)
 
 PaddleOCR runs in its own process with the footage memory caps (detection
-side 1920 px, 6 GB GPU memory; see src/ocr.py); YOLO and the type
+side 1920 px, 6 GB GPU memory; see src/live_ocr.py); YOLO and the type
 classifier share one CUDA context in the main process. The OCR process
 reads a truck's crops ahead while its event is still assembling and reads
 final events first (src.live_ocr.OcrService); --no-prefetch turns reading
 ahead off (same results, only later).
 
 With --replay <hour folder> the same pipeline runs over a finished hour
-as fast as the machine allows (demo fallback, and the check against the
-batch results). --replay also takes several hour folders or whole day
+as fast as the machine allows (demo fallback, and how every test hour is run). --replay also takes several hour folders or whole day
 folders (`~/depot_recordings/2026-11-14`): each camera's files are played
 back to back with continuous time, so trucks crossing an hour boundary
-stay one pass and gaps (PC off) stay gaps — the multi-day run behind the
-FR7 arrival measurement (scripts/measure_arrivals.py). Live, it starts at the beginning of the file being
+stay one pass and gaps (PC off) stay gaps.
+Live, it starts at the beginning of the file being
 written now, ~30 s before the present (--from-hour-start: from the
 beginning of that file, catching up at ~3.4x real time).
 
@@ -41,7 +40,7 @@ clock_offsets.yaml. --replay of one hour uses that hour's clock_offsets.yaml
 when present and zero offsets otherwise (load_camera_configs); a multi-hour
 replay uses zero offsets like live mode (or --offsets-from).
 
-For the dashboard (scripts/depot_dashboard.py) it also writes, under
+For the web pages (scripts/serve_ui.py) it also writes, under
 --live-dir: a preview of each camera about once a second with the tracked
 boxes, a thumbnail per camera of every finished truck, the pictures its codes
 and plates were read from (src.read_evidence), and a status file.
@@ -55,8 +54,7 @@ and the database. Added after recording stopped (2026-11-17, the disk WSL
 lives on hung under 24/7 recording). Times are the PC clock at connection
 plus stream timestamps, so offsets are zero as in file-following live mode.
 
-The database file (default depot_passes.db; not depot_live.db, which the
-gate simulator wipes) holds plates and stays out of git.
+The database file (default depot_passes.db) holds plates and stays out of git.
 
 Usage:
     python scripts/run_live.py                                   # live, following the recorder
@@ -85,7 +83,7 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from src.footage import (  # noqa: E402
-    TrackWriter, at_frame_rate, find_recordings, in_entry_lane_now, load_camera_configs,
+    TrackWriter, at_frame_rate, in_entry_lane_now, load_camera_configs,
 )
 from src.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates  # noqa: E402
 from src.fusion import CODE_FUSERS, DEFAULT_CODE_FUSER  # noqa: E402
@@ -155,7 +153,7 @@ def decode(follower, q, stop):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The command line (also read by scripts/freeze_pipeline.py for the frozen defaults)."""
+    """The command line."""
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=str(Path.home() / "depot_recordings"),
@@ -175,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", default="sqlite:///depot_passes.db",
                         help="Not depot_live.db: the gate simulator wipes that file on start.")
     parser.add_argument("--live-dir", default="frames/live",
-                        help="Camera previews, pass thumbnails and status for the dashboard.")
+                        help="Camera previews, pass thumbnails and status for the web pages.")
     parser.add_argument("--preview-every-s", type=float, default=1.0)
     parser.add_argument("--speed", type=float, default=0.0,
                         help="Replay: play at this multiple of real time (1 = as live, for the "
@@ -221,8 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "voted separately (default); whole-pass = the rule of the 24-26 Dec "
                              "final test (src.fusion).")
     parser.add_argument("--save-tracks", default=None,
-                        help="Also write every tracked box to this CSV (format of "
-                             "scripts/track_trucks.py), to check event rules without decoding again.")
+                        help="Also write every tracked box to this CSV, to check event rules "
+                             "without decoding again.")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="Replay: stop after this many minutes of video (testing).")
     return parser

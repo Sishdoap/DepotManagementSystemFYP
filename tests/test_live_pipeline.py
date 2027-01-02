@@ -173,17 +173,26 @@ def test_old_crop_lists_dropped_unless_in_use(engine):
     assert rec.drop_crops_before({"557": 1000.0}, keep_s=600) == []
 
 
+def stored_tracks(engine, pass_uid):
+    """[(camera, track id, start, end)] stored with a pass, by start."""
+    from sqlalchemy import select
+    from src.db import pass_tracks as t, truck_passes as p
+    with engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(
+            select(t.c.camera, t.c.track_id, t.c.start, t.c.end).join(p, t.c.pass_id == p.c.id)
+            .where(p.c.pass_uid == pass_uid).order_by(t.c.start))]
+
+
 def test_camera_tracks_written_with_the_pass(engine):
-    from src.db import list_pass_tracks
     rec = recorder(engine, [])
     e = event(1, 0)
     rec.on_update(LiveUpdate(provisional=[e], detections=dets(e)))
-    got = list_pass_tracks(engine, status=None)[event_id(e)]
-    assert [(r["camera"], r["track_id"]) for r in got] == [("561", 1), ("557", 1)]
-    assert got[0]["start"] == T0.timestamp() and got[0]["end"] == T0.timestamp() + 20
+    got = stored_tracks(engine, event_id(e))
+    assert [r[:2] for r in got] == [("561", 1), ("557", 1)]
+    assert got[0][2:] == (T0.timestamp(), T0.timestamp() + 20)
     rec.on_update(LiveUpdate(finalized=[e], detections=dets(e)))
     rec.on_reads(event_id(e), code_reads((A, "22G1", 4)))
-    assert len(list_pass_tracks(engine)[event_id(e)]) == 2       # final keeps them
+    assert len(stored_tracks(engine, event_id(e))) == 2       # final keeps them
 
 
 def test_types_of_old_tracks_without_crops_dropped(engine):

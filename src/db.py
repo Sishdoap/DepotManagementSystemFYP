@@ -1,12 +1,10 @@
 """Database layer for the depot simulator.
 
-Uses SQLAlchemy Core for portability between SQLite (FYP1) and PostgreSQL (FYP2).
-The connection URL determines the backend; queries are identical across both.
+Uses SQLAlchemy Core on SQLite.
 
 Schema:
     events                — every truck arrival/departure cycle
     containers            — ISO 6346 code reads (1:1 nullable with events)
-    vehicle_profiles      — MMR + ALPR results (1:1 nullable with events; FYP2)
     gate_throughput       — per-gate per-minute aggregates for the router
     truck_passes          — real truck passes from the depot cameras, one
                             vehicle profile each (FYP2 M8; src/profiles.py)
@@ -20,7 +18,6 @@ from __future__ import annotations
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Iterator
 
 from sqlalchemy import (
@@ -38,7 +35,6 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
 
 
 # Trucks without a container skip the inspection gates (Infinity Logistics,
@@ -75,27 +71,11 @@ containers = Table(
     Column("is_valid", Integer, nullable=False),         # 1 if the check digit confirms it
     Column("validation_status", String(16), nullable=True),  # verified|recovered|inferred|failed
     Column("size_type", String(4), nullable=True),       # ISO size/type code, e.g. 45G1
-    Column("recovery_edits", Integer, nullable=True),    # number of recovered chars
-    Column("log_probability", Float, nullable=True),     # confidence proxy
     Column("recorded_at", Float, nullable=False),
     Index("ix_containers_event_id", "event_id"),
     Index("ix_containers_recovered_code", "recovered_code"),
 )
 
-vehicle_profiles = Table(
-    "vehicle_profiles",
-    metadata,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("event_id", Integer, ForeignKey("events.id"), nullable=False),
-    # FYP2 fields — nullable in FYP1 so the table exists but rows omit them
-    Column("vehicle_class", String(32), nullable=True),  # car|truck|forklift
-    Column("make", String(64), nullable=True),
-    Column("model", String(64), nullable=True),
-    Column("plate_recognized", String(32), nullable=True),
-    Column("plate_confidence", Float, nullable=True),
-    Column("recorded_at", Float, nullable=False),
-    Index("ix_vehicle_profiles_event_id", "event_id"),
-)
 
 gate_throughput = Table(
     "gate_throughput",
@@ -197,7 +177,7 @@ def make_engine(url: str | None = None, echo: bool = False) -> Engine:
         echo: log SQL to stderr (useful for debugging).
 
     Notes:
-        For SQLite we enable WAL journal mode so a reader (dashboard) doesn't
+        For SQLite we enable WAL journal mode so a reader (the web pages) doesn't
         block a writer (simulator). check_same_thread=False allows the same
         engine to be used from multiple threads — SQLAlchemy handles pooling.
     """
@@ -268,18 +248,6 @@ def transaction(engine: Engine) -> Iterator:
 
 # --- Domain operations ---
 
-@dataclass
-class EventRow:
-    """Plain data class for an event record (returned by query helpers)."""
-    id: int
-    plate: str | None
-    arrived_at: float
-    assigned_gate: str | None
-    assigned_at: float | None
-    departed_at: float | None
-    status: str
-    routing_reason: str | None
-
 
 def insert_event(
     engine: Engine,
@@ -323,7 +291,7 @@ def update_event_assignment(
 
 
 def set_waiting_note(engine: Engine, event_id: int, note: str) -> None:
-    """Record why a waiting truck is being held (shown on the dashboard).
+    """Record why a waiting truck is being held (shown on the Gates page).
 
     Stored in `routing_reason` while the truck is still waiting; replaced by
     the actual routing decision when it is assigned to a gate. Has no
@@ -355,8 +323,6 @@ def insert_container_reading(
     raw_code: str | None,
     recovered_code: str | None,
     is_valid: bool,
-    recovery_edits: int | None,
-    log_probability: float | None,
     recorded_at: float,
     validation_status: str | None = None,
     size_type: str | None = None,
@@ -371,35 +337,6 @@ def insert_container_reading(
                 is_valid=1 if is_valid else 0,
                 validation_status=validation_status,
                 size_type=size_type,
-                recovery_edits=recovery_edits,
-                log_probability=log_probability,
-                recorded_at=recorded_at,
-            )
-        )
-        return int(result.inserted_primary_key[0])
-
-
-def insert_vehicle_profile(
-    engine: Engine,
-    *,
-    event_id: int,
-    vehicle_class: str | None = None,
-    make: str | None = None,
-    model: str | None = None,
-    plate_recognized: str | None = None,
-    plate_confidence: float | None = None,
-    recorded_at: float,
-) -> int:
-    """Insert a profile-fusion result. All fields nullable for FYP1."""
-    with transaction(engine) as conn:
-        result = conn.execute(
-            vehicle_profiles.insert().values(
-                event_id=event_id,
-                vehicle_class=vehicle_class,
-                make=make,
-                model=model,
-                plate_recognized=plate_recognized,
-                plate_confidence=plate_confidence,
                 recorded_at=recorded_at,
             )
         )
@@ -535,7 +472,7 @@ def mean_service_time(
     return float(total) / float(n)
 
 def update_sim_clock(engine: Engine, sim_now: float) -> None:
-    """Update the simulator's current time so the dashboard can compute waits."""
+    """Update the simulator's current time so the Gates page can compute waits."""
     _set_sim_value(engine, "sim_now", sim_now)
 
 
@@ -654,87 +591,3 @@ def list_passes(engine: Engine, *, since: float | None = None, until: float | No
         d["codes"] = tuple((d["container_codes"] or "").split())
         out.append(d)
     return out
-
-
-def list_pass_tracks(engine: Engine, *, status: str | None = "final") -> dict[str, list[dict]]:
-    """{pass_uid: [{camera, track_id, start, end}, ...]} ordered by start (FR7 timings)."""
-    q = (select(truck_passes.c.pass_uid, pass_tracks.c.camera, pass_tracks.c.track_id,
-                pass_tracks.c.start, pass_tracks.c.end)
-         .select_from(pass_tracks.join(truck_passes, pass_tracks.c.pass_id == truck_passes.c.id))
-         .order_by(truck_passes.c.pass_uid, pass_tracks.c.start))
-    if status is not None:
-        q = q.where(truck_passes.c.status == status)
-    out: dict[str, list[dict]] = {}
-    with transaction(engine) as conn:
-        for r in conn.execute(q).all():
-            d = dict(r._mapping)
-            out.setdefault(d.pop("pass_uid"), []).append(d)
-    return out
-
-
-def passes_with_code(engine: Engine, code: str) -> list[dict]:
-    """Every pass that carried container `code` (e.g. in at the gate, out later)."""
-    with transaction(engine) as conn:
-        rows = conn.execute(
-            select(truck_passes.c.pass_uid, truck_passes.c.entry_time, truck_passes.c.status,
-                   truck_passes.c.plate, pass_containers.c.position)
-            .select_from(pass_containers.join(truck_passes,
-                                              pass_containers.c.pass_id == truck_passes.c.id))
-            .where(pass_containers.c.code == code)
-            .order_by(truck_passes.c.entry_time)
-        ).all()
-    return [dict(r._mapping) for r in rows]
-
-
-# --- Query helpers (for the dashboard) ---
-
-def list_waiting(engine: Engine) -> list[EventRow]:
-    """All trucks currently waiting for a gate, oldest first."""
-    with transaction(engine) as conn:
-        rows = conn.execute(
-            select(events).where(events.c.status == "waiting").order_by(events.c.arrived_at)
-        ).all()
-    return [_row_to_event(r) for r in rows]
-
-
-def list_at_gate(engine: Engine) -> list[EventRow]:
-    """All trucks currently being served at a gate."""
-    with transaction(engine) as conn:
-        rows = conn.execute(
-            select(events).where(events.c.status == "at_gate").order_by(events.c.assigned_at)
-        ).all()
-    return [_row_to_event(r) for r in rows]
-
-
-def list_recent_containers(engine: Engine, limit: int = 30) -> list[dict]:
-    """Latest container readings with their associated event info."""
-    with transaction(engine) as conn:
-        rows = conn.execute(
-            select(
-                containers.c.recorded_at,
-                containers.c.raw_code,
-                containers.c.recovered_code,
-                containers.c.is_valid,
-                containers.c.validation_status,
-                containers.c.size_type,
-                events.c.plate,
-                events.c.assigned_gate,
-            )
-            .select_from(containers.join(events, containers.c.event_id == events.c.id))
-            .order_by(containers.c.recorded_at.desc())
-            .limit(limit)
-        ).all()
-    return [dict(r._mapping) for r in rows]
-
-
-def _row_to_event(row) -> EventRow:
-    return EventRow(
-        id=row.id,
-        plate=row.plate,
-        arrived_at=row.arrived_at,
-        assigned_gate=row.assigned_gate,
-        assigned_at=row.assigned_at,
-        departed_at=row.departed_at,
-        status=row.status,
-        routing_reason=row.routing_reason,
-    )

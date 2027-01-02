@@ -1,8 +1,7 @@
 """Scoring the frozen pipeline's test-hour passes against the user's labels.
 
 Used by scripts/score_test_labels.py on the labelling sheet's export
-(results/test_replays/labels/labels.csv, made by
-scripts/make_test_label_sheet.py). Each row is one pass the frozen
+(results/test_replays/labels/labels.csv). Each row is one pass the frozen
 pipeline (tag test-freeze-1) produced in a replayed test hour, or a
 vehicle the labeller added because the pipeline missed it. The pred_*
 columns are the pipeline's output; the other columns are the labels.
@@ -196,10 +195,6 @@ class TypeTally:
     def accuracy(self) -> Optional[float]:
         return self.correct / self.n if self.n else None
 
-    @property
-    def accuracy_when_answered(self) -> Optional[float]:
-        answered = self.n - self.abstained
-        return self.correct / answered if answered else None
 
     def per_class(self) -> dict[str, tuple[int, int]]:
         """label -> (correct, total)."""

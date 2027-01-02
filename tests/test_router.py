@@ -18,7 +18,6 @@ from src.router import (
     RoundRobinRouter,
     Router,
     RouterState,
-    ShortestQueueRouter,
     StrictFIFORouter,
     UnstrictFIFORouter,
     UnstrictFIFOv2Router,
@@ -54,7 +53,6 @@ ALL_ROUTERS: list[tuple[str, callable]] = [
     ("strict", lambda: StrictFIFORouter()),
     ("round_robin", lambda: RoundRobinRouter()),
     ("random", lambda: RandomRouter(rng=random.Random(0))),
-    ("shortest_queue", lambda: ShortestQueueRouter()),
 ]
 
 
@@ -402,23 +400,3 @@ class TestRandom:
         # Each should be within ~5% of 1/3.
         for c in counts.values():
             assert abs(c / N - 1 / 3) < 0.05
-
-
-class TestShortestQueue:
-    def test_picks_shortest(self):
-        router = ShortestQueueRouter()
-        state = make_state(
-            ("A", False, 5, 5.0),
-            ("B", False, 2, 5.0),
-            ("C", False, 7, 5.0),
-        )
-        assert router.choose(state).gate_id == "B"
-
-    def test_ties_broken_alphabetically(self):
-        router = ShortestQueueRouter()
-        state = make_state(
-            ("B", False, 1, 5.0),
-            ("A", False, 1, 5.0),
-            ("C", False, 1, 5.0),
-        )
-        assert router.choose(state).gate_id == "A"

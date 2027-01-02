@@ -299,8 +299,7 @@ def extract_events(
 ) -> ExtractedEvents:
     """Tracked detections -> lane-filtered, clock-corrected passes -> events.
 
-    Shared by scripts/extract_events.py and the scripts that read the
-    events (M2 onward), so event numbering is identical everywhere: events
+    Events
     are numbered 1.. in entry-time order, and the same tracks + config give
     the same events.
 

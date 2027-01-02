@@ -1,12 +1,9 @@
 """Read container codes and plates of one finished event from saved crops (live mode).
 
-The batch pipeline reads codes (scripts/read_events.py) and plates
-(scripts/read_plates.py) in two passes over the video, seeking to every
-tracked frame. Live, the video is a file still being written, so the
-tracking stage saves the truck crops the readers need (`SpooledCrop`) and
-this module reads them once the event is final (src/live_events.py).
-
-Same crops, same rules as the batch scripts:
+The video is still being written or streamed, so there is no going back to
+a frame: the tracking stage saves the truck crops the readers need
+(`SpooledCrop`) and this module reads them once the event is final
+(src/live_events.py).
 
 - Codes: cameras with role side / codes / backup, boxes whose longest
   side is at least `min_box_px` (600), crop = box + 10% per side, PaddleOCR
@@ -17,17 +14,14 @@ Same crops, same rules as the batch scripts:
   box, `plates_in_frame`, `fuse_plates` per kind.
 
 The 0-degree OCR call is shared: one PaddleOCR pass gives both the code
-fragments and the plate fragments of a frame. That is the only change from
-batch, apart from:
+fragments and the plate fragments of a frame.
 
-- a frame budget (`max_frames_per_camera`): a truck waiting under a side
+- A frame budget (`max_frames_per_camera`): a truck waiting under a side
   camera gives 200+ frames; reading all of them at four rotations takes
   minutes, and the next truck is waiting. Frames are taken evenly spaced
   in time, so arrival (cab plate) and departure (trailer plate) are both
   covered;
-- crops are stored as JPEG (quality 95) between tracking and reading.
-Whether these change the results is measured by replaying a recorded hour
-(scripts/run_live.py --replay) against the batch results.
+- Crops are stored as JPEG (quality 95) between tracking and reading.
 
 Reading starts while the truck is still assembling (`OcrService`,
 2026-11-20): crops are read ahead and cached, and the final job takes them
@@ -74,17 +68,58 @@ class TextReader(ABC):
         ...
 
 
+def start_paddle_ocr(use_gpu: bool, det_max_side: Optional[int] = None,
+                     gpu_mem_mb: Optional[int] = None):
+    """PaddleOCR with this project's settings.
+
+    `det_max_side` caps the image size used for *text detection* (the
+    found text lines are still recognised from the full-resolution
+    image). By default PP-OCRv5 detects at full resolution, so a
+    4000-px side-camera crop at four rotations is a long, memory-hungry
+    GPU job; on a GPU that also drives the display and another
+    program, the PC ran out of memory, the screen blinked black and
+    Paddle died with CUDA error 999 (2026-11-13). Footage readers
+    pass 1920.
+
+    `gpu_mem_mb` caps the GPU memory Paddle's allocator may take
+    (FLAGS_gpu_memory_limit_mb). Over the cap Paddle raises an
+    out-of-memory error instead of growing until Windows starts
+    spilling GPU memory into system RAM. It is read when paddle is
+    first imported, so it only applies if paddle is not imported yet.
+    """
+    import os
+    import sys
+    for flag in ("FLAGS_use_mkldnn", "FLAGS_enable_pir_in_executor", "FLAGS_enable_pir_api"):
+        os.environ.setdefault(flag, "0")     # Paddle 3.x crashes with the new executor + oneDNN
+    if gpu_mem_mb is not None:
+        if "paddle" in sys.modules:
+            import warnings
+            warnings.warn("paddle already imported; gpu_mem_mb not applied")
+        os.environ["FLAGS_gpu_memory_limit_mb"] = str(int(gpu_mem_mb))
+    from paddleocr import PaddleOCR
+    limits = ({} if det_max_side is None
+              else {"text_det_limit_type": "max", "text_det_limit_side_len": det_max_side})
+    return PaddleOCR(
+        lang="en",
+        use_textline_orientation=True,
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        device="gpu" if use_gpu else "cpu",
+        enable_mkldnn=False,
+        text_recognition_model_name="PP-OCRv5_server_rec",
+        text_det_thresh=0.2,
+        text_det_box_thresh=0.4,
+        text_det_unclip_ratio=2.0,
+        **limits,
+    )
+
+
 class PaddleTextReader(TextReader):
-    """PaddleOCR with the project's settings and the footage memory caps (src/ocr.py)."""
+    """PaddleOCR with the project's settings and the footage memory caps."""
 
     def __init__(self, use_gpu: bool = True, det_max_side: Optional[int] = 1920,
                  gpu_mem_mb: Optional[int] = 6144):
-        import os
-        for k in ("FLAGS_use_mkldnn", "FLAGS_enable_pir_in_executor", "FLAGS_enable_pir_api"):
-            os.environ.setdefault(k, "0")
-        from .ocr import RealOCRAdapter
-        self._paddle = RealOCRAdapter._init_paddle(use_gpu, det_max_side=det_max_side,
-                                                   gpu_mem_mb=gpu_mem_mb)
+        self._paddle = start_paddle_ocr(use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
 
     def read(self, image_rgb: np.ndarray) -> list[TextBox]:
         res = self._paddle.predict(np.ascontiguousarray(image_rgb))[0]

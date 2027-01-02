@@ -35,7 +35,6 @@ from .plates import TRAILER, VEHICLE
 
 CODE_SLOTS = ("code1", "code2")
 PLATE_SLOTS = ("plate", "trailer")
-SLOTS = CODE_SLOTS + PLATE_SLOTS
 
 Box = tuple[float, float, float, float]
 

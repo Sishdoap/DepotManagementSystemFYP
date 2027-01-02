@@ -54,7 +54,6 @@ LIGHT = "light"
 MEDIUM = "medium"
 HEAVY = "heavy"
 UNKNOWN_CLASS = "unknown"
-CAPACITY_CLASSES = (LIGHT, MEDIUM, HEAVY, UNKNOWN_CLASS)
 
 
 def capacity_class(vehicle_type: str, codes: tuple[str, ...], size_type: Optional[str]) -> str:

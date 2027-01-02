@@ -1,5 +1,6 @@
 """Tests for live event assembly: same events as the batch pipeline, finalised in time."""
 
+import csv
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -14,10 +15,10 @@ if str(root_dir) not in sys.path:
 
 from src.events import extract_events
 from src.footage import (
-    CameraConfig, Detection, RecordingInfo, find_recordings, load_camera_configs, load_tracks_csv,
-    parse_recording_name,
+    CameraConfig, Detection, RecordingInfo, load_camera_configs, parse_recording_name,
 )
 from src.live_events import LiveEventAssembler, event_id
+from src.live_source import replay_files
 
 START = datetime(2026, 11, 13, 9, 0, 0)
 LANE = ((0, 0), (5000, 0), (5000, 1440), (0, 1440))
@@ -202,8 +203,13 @@ FOOTAGE_TRACKS = root_dir / "results" / "events" / "tracks.csv"
                     reason="12 Aug tracks/footage not present (gitignored)")
 def test_replay_of_the_12_aug_hour_gives_the_batch_events():
     configs = load_camera_configs(root_dir / "config" / "cameras.yaml")
-    recs = {c: parse_recording_name(p.name) for c, p in find_recordings(root_dir / "videos").items()}
-    tracks = load_tracks_csv(FOOTAGE_TRACKS)
+    recs = {c: parse_recording_name(p.name) for c, (p,) in replay_files([root_dir / "videos"]).items()}
+    tracks = {}
+    with open(FOOTAGE_TRACKS) as f:
+        for r in csv.DictReader(f):
+            tracks.setdefault(r["camera"], []).append(Detection(
+                float(r["t"]), int(r["frame"]), r["label"], float(r["conf"]),
+                tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2")), int(r["track_id"])))
     batch = extract_events(tracks, configs, recs).events
     live = LiveEventAssembler(configs, recs).replay(tracks)
     assert len(batch) == 16

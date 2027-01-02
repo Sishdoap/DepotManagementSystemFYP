@@ -61,13 +61,14 @@ def get_engine():
 
 
 def fetch_waiting(engine, sim_now: float) -> pd.DataFrame:
+    # routing_reason holds the router's hold explanation while a truck waits.
     sql = (
-        "SELECT id, plate, arrived_at, "
-        f"       ({sim_now} - arrived_at) AS waited_s "
+        "SELECT id, plate, arrived_at, routing_reason, "
+        "       (:sim_now - arrived_at) AS waited_s "
         "FROM events WHERE status='waiting' ORDER BY arrived_at"
     )
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"sim_now": sim_now})
     return df
 
 
@@ -82,43 +83,44 @@ def fetch_at_gate(engine) -> pd.DataFrame:
 
 
 def fetch_recent_containers(engine, limit=20) -> pd.DataFrame:
-    sql = f"""
+    sql = """
         SELECT c.recorded_at, e.plate, e.assigned_gate AS gate,
-               c.raw_code, c.recovered_code, c.is_valid, c.recovery_edits
+               c.raw_code, c.recovered_code, c.is_valid, c.recovery_edits,
+               c.validation_status, c.size_type
         FROM containers c
         JOIN events e ON c.event_id = e.id
         ORDER BY c.recorded_at DESC
-        LIMIT {limit}
+        LIMIT :limit
     """
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"limit": limit})
     return df
 
 
 def fetch_throughput_summary(engine, sim_now: float, window_seconds=600) -> pd.DataFrame:
     cutoff = sim_now - window_seconds
-    sql = f"""
+    sql = """
         SELECT gate_id, SUM(trucks_served) AS trucks, AVG(mean_service_time) AS avg_service
         FROM gate_throughput
-        WHERE window_start >= {cutoff}
+        WHERE window_start >= :cutoff
         GROUP BY gate_id
         ORDER BY gate_id
     """
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"cutoff": cutoff})
     return df
 
 
 def fetch_throughput_history(engine, sim_now: float, minutes=30) -> pd.DataFrame:
     cutoff = sim_now - minutes * 60
-    sql = f"""
+    sql = """
         SELECT window_start, gate_id, trucks_served
         FROM gate_throughput
-        WHERE window_start >= {cutoff}
+        WHERE window_start >= :cutoff
         ORDER BY window_start
     """
     with engine.begin() as conn:
-        df = pd.read_sql_query(text(sql), conn)
+        df = pd.read_sql_query(text(sql), conn, params={"cutoff": cutoff})
     if not df.empty:
         # window_start is sim seconds since sim start, not unix time.
         # Convert to a relative "minutes ago" axis for display.
@@ -133,14 +135,14 @@ def fetch_avg_wait_recent(engine, sim_now: float, window_seconds: int = 600) -> 
     in the queue have wait times that grow every second.
     """
     cutoff = sim_now - window_seconds
-    sql = f"""
+    sql = """
         SELECT AVG(assigned_at - arrived_at) AS avg_wait
         FROM events
         WHERE departed_at IS NOT NULL
-          AND departed_at >= {cutoff}
+          AND departed_at >= :cutoff
     """
     with engine.begin() as conn:
-        row = conn.execute(text(sql)).first()
+        row = conn.execute(text(sql), {"cutoff": cutoff}).first()
     return float(row.avg_wait) if row and row.avg_wait is not None else None
 
 
@@ -236,9 +238,14 @@ with col_left:
     if waiting.empty:
         st.caption("Queue is empty.")
     else:
-        display = waiting[["plate", "waited_s"]].rename(
-            columns={"plate": "Plate", "waited_s": "Waited (s)"}
+        # A held head truck explains why a gate can be free while trucks wait.
+        head_note = waiting.iloc[0]["routing_reason"]
+        if isinstance(head_note, str) and head_note:
+            st.info(f"⏸ **{waiting.iloc[0]['plate']}** — {head_note}")
+        display = waiting[["plate", "waited_s", "routing_reason"]].rename(
+            columns={"plate": "Plate", "waited_s": "Waited (s)", "routing_reason": "Note"}
         )
+        display["Note"] = display["Note"].fillna("")
         st.dataframe(display, hide_index=True, width="stretch")
 
 with col_right:
@@ -252,18 +259,26 @@ with col_right:
             code = row["recovered_code"]
             # pandas NaN is truthy; treat it the same as None.
             if pd.isna(code) or code is None or code == "":
-                code_str = "(unrecoverable)"
-            else:
-                code_str = str(code)
-            return f"✅ {code_str}" if row["is_valid"] == 1 else f"❌ {code_str}"
+                return "❌ (unrecoverable)"
+            if row["is_valid"] == 1:
+                return f"✅ {code}"
+            if row["validation_status"] == "inferred":
+                # Check digit computed, not read: shown but not confirmed.
+                return f"⚠️ {code} (unverified)"
+            return f"❌ {code}"
 
         display["recovered"] = display.apply(_format_final, axis=1)
 
-        display["edits"] = display["recovery_edits"].apply(
-            lambda x: "" if pd.isna(x) or x == 0 else f"{int(x)} edit(s)"
+        display["edits"] = display.apply(
+            # validation_status is NaN for adapters that don't report it.
+            lambda r: (r["validation_status"] if isinstance(r["validation_status"], str) else "")
+            + ("" if pd.isna(r["recovery_edits"]) or r["recovery_edits"] == 0
+               else f", {int(r['recovery_edits'])} edit(s)"),
+            axis=1,
         )
-        display = display[["plate", "gate", "raw_code", "recovered", "edits"]]
-        display.columns = ["Plate", "Gate", "Raw OCR", "Final", "Recovery"]
+        display["size_type"] = display["size_type"].fillna("")
+        display = display[["plate", "gate", "raw_code", "recovered", "edits", "size_type"]]
+        display.columns = ["Plate", "Gate", "Raw OCR", "Final", "How", "Size/type"]
         st.dataframe(display, hide_index=True, width="stretch")
 
 

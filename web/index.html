@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="overview">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html" aria-current="page">Overview</a>
+      <a href="cameras.html">Cameras</a>
+      <a href="trucks.html">Trucks</a>
+      <a href="lookup.html">Find a visit</a>
+      <a href="gates.html">Gates</a>
+      <a href="about.html">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <div id="notice" class="notice hidden" role="status"></div>
+
+    <section aria-labelledby="h-now">
+      <h2 id="h-now">Depot cameras · last hour</h2>
+      <div class="grid metrics" id="metrics"></div>
+    </section>
+
+    <section class="grid halves">
+      <div>
+        <h2>Latest truck</h2>
+        <div id="latest"></div>
+        <h2 class="mt">In view now</h2>
+        <div id="inview"></div>
+      </div>
+      <div>
+        <h2>Cameras</h2>
+        <div class="grid cams-small" id="cams"></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-gates">
+      <h2 id="h-gates">Simulated gates A / B / C</h2>
+      <div class="grid metrics" id="gatemetrics"></div>
+    </section>
+  </main>
+  <footer>Refreshes every 2 s. Plates are masked unless the server was started with <code>--show-plates</code>.</footer>
+</body>
+</html>

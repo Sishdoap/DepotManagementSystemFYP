@@ -8,6 +8,11 @@ Schema:
     containers            — ISO 6346 code reads (1:1 nullable with events)
     vehicle_profiles      — MMR + ALPR results (1:1 nullable with events; FYP2)
     gate_throughput       — per-gate per-minute aggregates for the router
+    truck_passes          — real truck passes from the depot cameras, one
+                            vehicle profile each (FYP2 M8; src/profiles.py)
+    pass_containers       — the 0-2 container codes of each pass
+    pass_tracks           — each pass's track on each camera, with times
+                            (arrivals and time at the barrier for FR7)
 """
 
 from __future__ import annotations
@@ -29,10 +34,16 @@ from sqlalchemy import (
     Table,
     create_engine,
     func,
+    or_,
     select,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
+
+
+# Trucks without a container skip the inspection gates (Infinity Logistics,
+# 2026-12-31). Their events carry this instead of a gate id.
+BYPASS_GATE = "bypass"
 
 
 # --- Schema definition ---
@@ -59,9 +70,11 @@ containers = Table(
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("event_id", Integer, ForeignKey("events.id"), nullable=False),
-    Column("raw_code", String(16), nullable=True),       # OCR's argmax read
-    Column("recovered_code", String(16), nullable=True), # post-recovery, validated
-    Column("is_valid", Integer, nullable=False),         # 1 if validated, 0 otherwise
+    Column("raw_code", String(64), nullable=True),       # what OCR read, before fixes
+    Column("recovered_code", String(16), nullable=True), # final code (also set when inferred)
+    Column("is_valid", Integer, nullable=False),         # 1 if the check digit confirms it
+    Column("validation_status", String(16), nullable=True),  # verified|recovered|inferred|failed
+    Column("size_type", String(4), nullable=True),       # ISO size/type code, e.g. 45G1
     Column("recovery_edits", Integer, nullable=True),    # number of recovered chars
     Column("log_probability", Float, nullable=True),     # confidence proxy
     Column("recorded_at", Float, nullable=False),
@@ -100,6 +113,71 @@ sim_state = Table(
     metadata,
     Column("key", String(32), primary_key=True),
     Column("value", Float, nullable=False),
+)
+
+# --- Real truck passes from the depot cameras (FYP2, M8: FR5/FR6) ---
+# The tables above model the simulated gate queue; these hold what the
+# cameras actually saw, one row per truck pass (src.profiles.VehicleProfile).
+# A pass is written while still "provisional" (in view), as "left" once the
+# truck has left every camera but more passes could still join it, as
+# "reading" once the event is final and its crops are being read, and
+# rewritten when "final"; pass_uid (src.live_events.event_id) is stable
+# across rewrites. Plates are personal data: the database file stays out of git.
+
+PASS_STATUSES = ("provisional", "left", "reading", "final")
+
+truck_passes = Table(
+    "truck_passes",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("pass_uid", String(64), nullable=False, unique=True),
+    Column("status", String(16), nullable=False),         # provisional | left | reading | final
+    Column("source", String(16), nullable=False),         # live | replay
+    Column("entry_time", Float, nullable=False),          # unix ts, checkpoint time
+    Column("end_time", Float, nullable=False),            # last seen on any camera
+    Column("cameras", String(64), nullable=False),        # e.g. "561 557 558 560"
+    Column("container_codes", String(32), nullable=True), # space-separated, main code first
+    Column("code_status", String(16), nullable=True),     # verified|recovered|inferred|failed
+    Column("code_support", Integer, nullable=True),
+    Column("size_type", String(4), nullable=True),
+    Column("vehicle_type", String(32), nullable=True),
+    Column("vehicle_type_conf", Float, nullable=True),
+    Column("plate", String(16), nullable=True),           # prime mover
+    Column("plate_support", Integer, nullable=True),
+    Column("trailer_plate", String(16), nullable=True),
+    Column("trailer_plate_support", Integer, nullable=True),
+    Column("make", String(32), nullable=True),
+    Column("capacity_class", String(16), nullable=True),  # light | medium | heavy | unknown
+    Column("notes", String(512), nullable=True),
+    Column("updated_at", Float, nullable=False),
+    Index("ix_truck_passes_entry_time", "entry_time"),
+    Index("ix_truck_passes_plate", "plate"),
+)
+
+pass_containers = Table(
+    "pass_containers",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("pass_id", Integer, ForeignKey("truck_passes.id", ondelete="CASCADE"), nullable=False),
+    Column("position", Integer, nullable=False),          # 0 = main code, 1 = second container
+    Column("code", String(16), nullable=False),
+    Index("ix_pass_containers_code", "code"),
+    Index("ix_pass_containers_pass_id", "pass_id"),
+)
+
+# One row per camera track of a pass (src.events.CameraPass): when the truck
+# was in view on each camera. Gives the arrival on the first camera (waiting
+# included) and the time at the barrier (camera 561) for FR7.
+pass_tracks = Table(
+    "pass_tracks",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("pass_id", Integer, ForeignKey("truck_passes.id", ondelete="CASCADE"), nullable=False),
+    Column("camera", String(8), nullable=False),
+    Column("track_id", Integer, nullable=False),
+    Column("start", Float, nullable=False),               # unix ts, first detection
+    Column("end", Float, nullable=False),                 # unix ts, last detection
+    Index("ix_pass_tracks_pass_id", "pass_id"),
 )
 
 
@@ -143,6 +221,27 @@ def make_engine(url: str | None = None, echo: bool = False) -> Engine:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
 
     return engine
+
+
+def make_readonly_engine(path: str | os.PathLike) -> Engine:
+    """Open an existing SQLite file for reading only (the web UI, src/ui_server.py).
+
+    Unlike make_engine this never writes: no journal-mode change, no schema
+    creation, and SQLite itself refuses INSERT/UPDATE (mode=ro). A UI bug can
+    therefore never damage the pipeline's or the simulator's database, and
+    reading works while they write (both use WAL). A missing file raises
+    FileNotFoundError instead of silently creating an empty database.
+    """
+    from pathlib import Path
+
+    p = Path(path).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"no database at {p}")
+    return create_engine(
+        f"sqlite:///file:{p.as_posix()}?mode=ro&uri=true",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
 
 
 def init_schema(engine: Engine) -> None:
@@ -223,6 +322,22 @@ def update_event_assignment(
         )
 
 
+def set_waiting_note(engine: Engine, event_id: int, note: str) -> None:
+    """Record why a waiting truck is being held (shown on the dashboard).
+
+    Stored in `routing_reason` while the truck is still waiting; replaced by
+    the actual routing decision when it is assigned to a gate. Has no
+    effect once the truck has left the queue.
+    """
+    with transaction(engine) as conn:
+        conn.execute(
+            events.update()
+            .where(events.c.id == event_id)
+            .where(events.c.status == "waiting")
+            .values(routing_reason=note)
+        )
+
+
 def complete_event(engine: Engine, event_id: int, departed_at: float) -> None:
     """Mark an event as completed."""
     with transaction(engine) as conn:
@@ -243,8 +358,10 @@ def insert_container_reading(
     recovery_edits: int | None,
     log_probability: float | None,
     recorded_at: float,
+    validation_status: str | None = None,
+    size_type: str | None = None,
 ) -> int:
-    """Record an ISO 6346 OCR reading (raw + recovered)."""
+    """Record an ISO 6346 OCR reading (raw + final code + how it was established)."""
     with transaction(engine) as conn:
         result = conn.execute(
             containers.insert().values(
@@ -252,6 +369,8 @@ def insert_container_reading(
                 raw_code=raw_code,
                 recovered_code=recovered_code,
                 is_valid=1 if is_valid else 0,
+                validation_status=validation_status,
+                size_type=size_type,
                 recovery_edits=recovery_edits,
                 log_probability=log_probability,
                 recorded_at=recorded_at,
@@ -354,24 +473,217 @@ def recent_throughput(
     trucks = float(result or 0)
     return trucks / (window_seconds / 60.0)
 
+
+def recent_arrival_rate(
+    engine: Engine,
+    *,
+    now: float,
+    window_seconds: int = 600,
+) -> float:
+    """Trucks joining the gate queue per minute over the last `window_seconds`.
+
+    Bypass trucks are left out: the router plans gate capacity with this.
+
+    Early in a run (now < window_seconds) the rate is taken over the time
+    elapsed so far, so it isn't underestimated just because the window
+    reaches back before the start.
+    """
+    span = min(float(window_seconds), now)
+    if span <= 0:
+        return 0.0
+    with transaction(engine) as conn:
+        n = conn.execute(
+            select(func.count())
+            .select_from(events)
+            .where(events.c.arrived_at > now - span)
+            .where(events.c.arrived_at <= now)
+            .where(or_(events.c.assigned_gate.is_(None), events.c.assigned_gate != BYPASS_GATE))
+        ).scalar()
+    return float(n or 0) / (span / 60.0)
+
+
+def mean_service_time(
+    engine: Engine,
+    gate_id: str,
+    *,
+    now: float,
+    window_seconds: int = 600,
+) -> float | None:
+    """Observed mean service time (seconds) for `gate_id`.
+
+    Uses completions in the last `window_seconds` if there are any, so the
+    estimate tracks a gate whose speed drifts. Falls back to the gate's
+    all-time mean when the window is empty (a routing policy may leave a
+    slow gate idle for a while — that shouldn't erase what we know about
+    it). Returns None only if the gate has never completed a truck.
+    """
+    trucks = func.sum(gate_throughput.c.trucks_served)
+    weighted = func.sum(gate_throughput.c.trucks_served * gate_throughput.c.mean_service_time)
+    base = (
+        select(trucks, weighted)
+        .where(gate_throughput.c.gate_id == gate_id)
+        .where(gate_throughput.c.window_start <= now)
+    )
+    with transaction(engine) as conn:
+        n, total = conn.execute(
+            base.where(gate_throughput.c.window_start >= now - window_seconds)
+        ).one()
+        if not n:
+            n, total = conn.execute(base).one()
+    if not n:
+        return None
+    return float(total) / float(n)
+
 def update_sim_clock(engine: Engine, sim_now: float) -> None:
     """Update the simulator's current time so the dashboard can compute waits."""
-    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-    with transaction(engine) as conn:
-        stmt = sqlite_insert(sim_state).values(key="sim_now", value=sim_now)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"], set_={"value": sim_now}
-        )
-        conn.execute(stmt)
+    _set_sim_value(engine, "sim_now", sim_now)
 
 
 def get_sim_clock(engine: Engine) -> float | None:
     """Read the last-recorded simulator time. Returns None if not set."""
+    return _get_sim_value(engine, "sim_now")
+
+
+def set_replay_start(engine: Engine, start: float) -> None:
+    """Unix time of the simulator's second 0, when it replays recorded trucks."""
+    _set_sim_value(engine, "replay_start", start)
+
+
+def get_replay_start(engine: Engine) -> float | None:
+    """See set_replay_start. None: the trucks are made up."""
+    return _get_sim_value(engine, "replay_start")
+
+
+def _set_sim_value(engine: Engine, key: str, value: float) -> None:
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+    with transaction(engine) as conn:
+        stmt = sqlite_insert(sim_state).values(key=key, value=value)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["key"], set_={"value": value}
+        )
+        conn.execute(stmt)
+
+
+def _get_sim_value(engine: Engine, key: str) -> float | None:
     with transaction(engine) as conn:
         row = conn.execute(
-            select(sim_state.c.value).where(sim_state.c.key == "sim_now")
+            select(sim_state.c.value).where(sim_state.c.key == key)
         ).first()
     return float(row.value) if row else None
+
+
+# --- Truck passes (FYP2) ---
+
+def upsert_pass(engine: Engine, profile, *, status: str, source: str,
+                updated_at: float | None = None, tracks=None) -> int:
+    """Insert or rewrite one truck pass (a src.profiles.VehicleProfile). Returns its id.
+
+    Keyed on `pass_uid`, so the live pipeline can write a provisional pass
+    and overwrite it when it is final, or again when a neighbouring truck
+    changes its codes (src.fusion.resolve_shared_codes). Its container rows
+    are replaced in the same transaction.
+
+    `tracks`: the pass's camera tracks (src.events.CameraPass: camera,
+    track_id, start, end). When given they replace the stored ones; None
+    leaves them as they are.
+    """
+    if status not in PASS_STATUSES:
+        raise ValueError(f"status must be one of {PASS_STATUSES}, got {status!r}")
+    values = dict(
+        status=status, source=source,
+        entry_time=profile.entry_time.timestamp(), end_time=profile.end_time.timestamp(),
+        cameras=" ".join(profile.cameras), container_codes=" ".join(profile.codes) or None,
+        code_status=profile.code_status, code_support=profile.code_support,
+        size_type=profile.size_type, vehicle_type=profile.vehicle_type,
+        vehicle_type_conf=profile.vehicle_type_conf, plate=profile.plate,
+        plate_support=profile.plate_support, trailer_plate=profile.trailer_plate,
+        trailer_plate_support=profile.trailer_plate_support, make=profile.make,
+        capacity_class=profile.capacity_class,
+        notes=("; ".join(profile.notes))[:512] or None,
+        updated_at=updated_at if updated_at is not None else time.time(),
+    )
+    with transaction(engine) as conn:
+        pid = conn.execute(
+            select(truck_passes.c.id).where(truck_passes.c.pass_uid == profile.pass_uid)
+        ).scalar()
+        if pid is None:
+            pid = conn.execute(
+                truck_passes.insert().values(pass_uid=profile.pass_uid, **values)
+            ).inserted_primary_key[0]
+        else:
+            conn.execute(truck_passes.update().where(truck_passes.c.id == pid).values(**values))
+            conn.execute(pass_containers.delete().where(pass_containers.c.pass_id == pid))
+        for i, code in enumerate(profile.codes):
+            conn.execute(pass_containers.insert().values(pass_id=pid, position=i, code=code))
+        if tracks is not None:
+            conn.execute(pass_tracks.delete().where(pass_tracks.c.pass_id == pid))
+            for t in tracks:
+                conn.execute(pass_tracks.insert().values(
+                    pass_id=pid, camera=t.camera, track_id=int(t.track_id),
+                    start=t.start.timestamp(), end=t.end.timestamp()))
+    return int(pid)
+
+
+def delete_pass(engine: Engine, pass_uid: str) -> None:
+    """Remove a pass (a provisional event that never became final, e.g. split differently)."""
+    with transaction(engine) as conn:
+        pid = conn.execute(
+            select(truck_passes.c.id).where(truck_passes.c.pass_uid == pass_uid)
+        ).scalar()
+        if pid is not None:
+            conn.execute(pass_containers.delete().where(pass_containers.c.pass_id == pid))
+            conn.execute(pass_tracks.delete().where(pass_tracks.c.pass_id == pid))
+            conn.execute(truck_passes.delete().where(truck_passes.c.id == pid))
+
+
+def list_passes(engine: Engine, *, since: float | None = None, until: float | None = None,
+                status: str | None = None, limit: int | None = 100) -> list[dict]:
+    """Truck passes, newest first, as dicts (container_codes split into `codes`; limit None = all)."""
+    q = select(truck_passes).order_by(truck_passes.c.entry_time.desc()).limit(limit)
+    if since is not None:
+        q = q.where(truck_passes.c.entry_time >= since)
+    if until is not None:
+        q = q.where(truck_passes.c.entry_time <= until)
+    if status is not None:
+        q = q.where(truck_passes.c.status == status)
+    with transaction(engine) as conn:
+        rows = conn.execute(q).all()
+    out = []
+    for r in rows:
+        d = dict(r._mapping)
+        d["codes"] = tuple((d["container_codes"] or "").split())
+        out.append(d)
+    return out
+
+
+def list_pass_tracks(engine: Engine, *, status: str | None = "final") -> dict[str, list[dict]]:
+    """{pass_uid: [{camera, track_id, start, end}, ...]} ordered by start (FR7 timings)."""
+    q = (select(truck_passes.c.pass_uid, pass_tracks.c.camera, pass_tracks.c.track_id,
+                pass_tracks.c.start, pass_tracks.c.end)
+         .select_from(pass_tracks.join(truck_passes, pass_tracks.c.pass_id == truck_passes.c.id))
+         .order_by(truck_passes.c.pass_uid, pass_tracks.c.start))
+    if status is not None:
+        q = q.where(truck_passes.c.status == status)
+    out: dict[str, list[dict]] = {}
+    with transaction(engine) as conn:
+        for r in conn.execute(q).all():
+            d = dict(r._mapping)
+            out.setdefault(d.pop("pass_uid"), []).append(d)
+    return out
+
+
+def passes_with_code(engine: Engine, code: str) -> list[dict]:
+    """Every pass that carried container `code` (e.g. in at the gate, out later)."""
+    with transaction(engine) as conn:
+        rows = conn.execute(
+            select(truck_passes.c.pass_uid, truck_passes.c.entry_time, truck_passes.c.status,
+                   truck_passes.c.plate, pass_containers.c.position)
+            .select_from(pass_containers.join(truck_passes,
+                                              pass_containers.c.pass_id == truck_passes.c.id))
+            .where(pass_containers.c.code == code)
+            .order_by(truck_passes.c.entry_time)
+        ).all()
+    return [dict(r._mapping) for r in rows]
 
 
 # --- Query helpers (for the dashboard) ---
@@ -403,6 +715,8 @@ def list_recent_containers(engine: Engine, limit: int = 30) -> list[dict]:
                 containers.c.raw_code,
                 containers.c.recovered_code,
                 containers.c.is_valid,
+                containers.c.validation_status,
+                containers.c.size_type,
                 events.c.plate,
                 events.c.assigned_gate,
             )

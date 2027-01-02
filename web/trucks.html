@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trucks · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="trucks">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html">Overview</a>
+      <a href="cameras.html">Cameras</a>
+      <a href="trucks.html" aria-current="page">Trucks</a>
+      <a href="lookup.html">Find a visit</a>
+      <a href="gates.html">Gates</a>
+      <a href="about.html">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <div id="notice" class="notice hidden" role="status"></div>
+    <section>
+      <div class="controls">
+        <h2 class="flush">Recent trucks</h2>
+        <label class="check">Cards
+          <select id="ncards">
+            <option>4</option><option selected>6</option><option>10</option><option>20</option>
+          </select>
+        </label>
+      </div>
+      <div class="cards" id="cards"></div>
+    </section>
+
+    <section>
+      <h2>All trucks</h2>
+      <div class="controls">
+        <input type="search" id="search" placeholder="Search code, plate, vehicle, make, camera…" aria-label="Search trucks">
+        <select id="statusfilter" aria-label="Code status">
+          <option value="">Any code status</option>
+          <option value="verified">Verified</option>
+          <option value="recovered">Recovered</option>
+          <option value="inferred">Inferred (unverified)</option>
+          <option value="failed">No code</option>
+        </select>
+        <label class="check"><input type="checkbox" id="houronly"> Last hour only</label>
+        <span id="count" class="lead"></span>
+      </div>
+      <div class="tablewrap"><table>
+        <thead><tr>
+          <th>Time</th><th>Container code(s)</th><th>Status</th><th>Size/type</th><th>Vehicle</th>
+          <th>Make</th><th>Plate</th><th>Trailer</th><th>Cameras</th>
+        </tr></thead>
+        <tbody id="table"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <footer>Verified = check digit confirms the code as read · Recovered = characters corrected, check digit confirms ·
+    Inferred = check digit computed, not read (unverified).</footer>
+</body>
+</html>

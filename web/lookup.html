@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Find a visit · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="lookup">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html">Overview</a>
+      <a href="cameras.html">Cameras</a>
+      <a href="trucks.html">Trucks</a>
+      <a href="lookup.html" aria-current="page">Find a visit</a>
+      <a href="gates.html">Gates</a>
+      <a href="about.html">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Find a truck's visit</h2>
+      <p class="lead">Enter any numbers you have. The more you enter, the better the match, because the cameras may have misread one of them.</p>
+      <form id="lookupform" class="panel lookup" autocomplete="off">
+        <label class="wide">Container number(s)
+          <input type="text" id="l-codes" class="mono" placeholder="ABCU 123456 0, …" maxlength="60" spellcheck="false"></label>
+        <label>Vehicle plate
+          <input type="text" id="l-plate" class="mono" maxlength="16" spellcheck="false"></label>
+        <label>Trailer plate
+          <input type="text" id="l-trailer" class="mono" maxlength="16" spellcheck="false"></label>
+        <label>Date
+          <input type="date" id="l-date"></label>
+        <label>Time
+          <input type="time" id="l-time"></label>
+        <label>Within
+          <select id="l-window">
+            <option value="15">15 minutes</option><option value="30" selected>30 minutes</option>
+            <option value="60">1 hour</option><option value="180">3 hours</option>
+          </select></label>
+        <div class="buttons">
+          <button type="submit" class="primary">Search</button>
+          <button type="reset">Clear</button>
+          <label class="check"><input type="checkbox" id="l-near" checked> Allow misread characters</label>
+        </div>
+      </form>
+    </section>
+    <div id="notice" class="notice hidden" role="status"></div>
+    <section aria-live="polite">
+      <p id="lookupcount" class="lead"></p>
+      <div class="cards" id="results"></div>
+    </section>
+  </main>
+  <footer>Pictures come from the depot cameras at the time of the visit. Always check the picture: a near match can be another truck.</footer>
+</body>
+</html>

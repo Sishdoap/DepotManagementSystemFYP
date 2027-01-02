@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gates · Depot Traffic Management</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="gates">
+  <header class="topbar">
+    <div class="brand">Depot Traffic Management<small>Read-only operator view</small></div>
+    <nav class="nav" aria-label="Pages">
+      <a href="index.html">Overview</a>
+      <a href="cameras.html">Cameras</a>
+      <a href="trucks.html">Trucks</a>
+      <a href="lookup.html">Find a visit</a>
+      <a href="gates.html" aria-current="page">Gates</a>
+      <a href="about.html">About</a>
+    </nav>
+    <div class="statusline" id="statusline" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <div class="notice" id="gatesource">Gates A, B and C are <b>simulated</b> (Unstrict FIFO router). Times are simulated.</div>
+    <div id="notice" class="notice hidden" role="status"></div>
+
+    <section>
+      <div class="grid metrics" id="gatemetrics"></div>
+    </section>
+
+    <section>
+      <h2>Gates</h2>
+      <div class="grid gates" id="gates"></div>
+    </section>
+
+    <section class="grid two">
+      <div>
+        <h2>Waiting queue</h2>
+        <div id="hold"></div>
+        <div id="queue"></div>
+      </div>
+      <div>
+        <h2>Trucks served per minute (last 30 min)</h2>
+        <div class="panel">
+          <div class="chart" id="chart" role="img" aria-label="Trucks served per minute per gate"></div>
+          <div class="chart-axis"><span>30 min ago</span><span>now</span></div>
+          <div class="legend"><span><i class="bg-gate-A"></i>Gate A</span><span><i class="bg-gate-B"></i>Gate B</span><span><i class="bg-gate-C"></i>Gate C</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Recent container reads</h2>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Gate</th><th>Plate</th><th>Raw OCR</th><th>Final code</th><th>How</th><th>Size/type</th></tr></thead>
+        <tbody id="reads"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <footer>Raw OCR is what was read before any correction; the final code is shown separately with how it was established.</footer>
+</body>
+</html>

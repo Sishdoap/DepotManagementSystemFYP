@@ -12,3 +12,11 @@ READ_ORDER.md
 CLAUDE.md
 /docs
 /results
+/videos
+# camera stream credentials (RTSP links from the collaborator)
+.env
+.env.*
+/weights
+# live truck passes (plates = personal data)
+depot_passes.db*
+/datasets

@@ -118,7 +118,7 @@ python -m backend.commands.run_live --replay <recorded hour folder> --speed 1   
 python -m backend.commands.serve_ui                                             # http://127.0.0.1:8510
 ```
 
-`--rtsp` reads the camera links from `.env`. Plates are masked unless `serve_ui.py`
+`--rtsp` reads the camera links from `.env`. Plates are masked unless `serve_ui`
 is started with `--show-plates`. For live video on the Cameras page, see
 `backend/commands/serve_live_video.py`.
 
@@ -133,9 +133,22 @@ python -m backend.evaluation.plot_evaluation    # plots and tables in results/pl
 
 | Folder | Contents |
 |---|---|
-| `src/` | The system itself: detection, OCR, fusion, routing, simulation, database, web server |
-| `scripts/` | Programs to run: live pipeline, interface, evaluation and scoring |
-| `frontend/` | Web interface pages |
-| `tests/` | Automated tests (626) |
+| `frontend/` | Web pages, styles and browser code |
+| `backend/cameras/` | Camera streams, recordings, live video |
+| `backend/detection/` | Finding and tracking vehicles, entry rules |
+| `backend/text_reading/` | Reading text in truck pictures, shared by codes and plates |
+| `backend/container_codes/` | ISO 6346 checks, correction and voting |
+| `backend/plates/` | Number plates, the plate detector and its training |
+| `backend/vehicles/` | Vehicle type and truck make |
+| `backend/records/` | One record per truck, its pictures, visit search |
+| `backend/routing/` | Unstrict FIFO, comparison routers, gate simulation |
+| `backend/database/` | Tables and queries |
+| `backend/api/` | Web server behind the pages |
+| `backend/evaluation/` | Programs behind the results above |
+| `backend/commands/` | Programs to start: live run, interface, recorder, gate replay |
+| `tests/` | Automated tests (631), in the same folders |
 | `config/` | Camera roles and the frozen test settings |
-| `results/` | Created when the evaluation scripts run; not stored in the repository |
+| `results/` | Created when the evaluation runs; not stored in the repository |
+
+Code that was only used in FYP1 was removed in January 2027. It is still available
+under the tag `final-rc`.

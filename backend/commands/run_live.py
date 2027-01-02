@@ -25,8 +25,8 @@ final events first (backend.text_reading.ocr_service.OcrService); --no-prefetch 
 ahead off (same results, only later).
 
 With --replay <hour folder> the same pipeline runs over a finished hour
-as fast as the machine allows (demo fallback, and how every test hour is run). --replay also takes several hour folders or whole day
-folders (`~/depot_recordings/2026-11-14`): each camera's files are played
+as fast as the machine allows (demo fallback, and how every test hour is run). --replay also takes
+several hour folders or whole day folders (`~/depot_recordings/2026-11-14`): each camera's files are played
 back to back with continuous time, so trucks crossing an hour boundary
 stay one pass and gaps (PC off) stay gaps.
 Live, it starts at the beginning of the file being
@@ -136,6 +136,7 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
 
 
 def decode(follower, q, stop):
+    """Decoder thread of one camera: its sampled frames into `q`, then DONE."""
     try:
         for sf in follower.frames():
             while not stop.is_set():
@@ -224,54 +225,62 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main():
-    args = build_parser().parse_args()
+@dataclasses.dataclass
+class Setup:
+    """What this run reads: cameras, their settings, and where the frames come from."""
+    cameras: list[str]                  # the cameras followed, in config order
+    configs: dict                       # camera -> CameraConfig, adjusted to its frame rate
+    every: dict[str, int]               # camera -> every n-th frame is sampled
+    replay: bool
+    source: str                         # shown on the web pages: folder, "camera streams" or the root
+    files: dict                         # replay: camera -> its recordings
+    urls: dict[str, str]                # --rtsp: camera -> stream URL; never printed
 
-    import cv2
-    from backend.records.page_files import (write_camera_preview, write_pass_evidence,
-                                            write_pass_thumbnail, write_status)
-    from backend.database.tables import init_schema, make_engine
-    from backend.database.passes import list_passes
-    from backend.detection.live_events import LiveEventAssembler
-    from backend.records.pass_recorder import PassRecorder
-    from backend.cameras.live_source import (CameraFollower, FrameMerger, StreamFollower,
-                                             camera_files, replay_files)
+    @property
+    def roles(self) -> dict[str, str]:
+        return {c: cfg.role for c, cfg in self.configs.items()}
+
+    @property
+    def other_rate(self) -> dict[str, int]:
+        """Cameras not sampled at the usual 4 frames per second."""
+        return {c: n for c, n in self.every.items() if n != BASE_SAMPLE_EVERY}
+
+
+def load_configs(args, hour=None) -> dict:
+    """Camera settings; clock offsets come from `hour` (one replayed hour) or --offsets-from, else zero."""
+    if hour is not None:
+        return load_camera_configs(args.config, videos_dir=hour)
+    configs = load_camera_configs(args.config, videos_dir=args.offsets_from)
+    if not args.offsets_from:
+        configs = {c: dataclasses.replace(cfg, clock_offsets=((0.0, 0.0),)) for c, cfg in configs.items()}
+    return configs
+
+
+def choose_source(args) -> Setup:
+    """Find the recordings or streams and the cameras to follow; exits with a message if there are none."""
+    from backend.cameras.live_source import replay_files
     from backend.cameras.recording import load_stream_urls
-    from backend.detection.live_tracking import (CropSpool, MultiCameraTracker,
-                                                 UltralyticsDetector, frame_makes, frame_types,
-                                                 type_crops)
-    from backend.vehicles.truck_make import UltralyticsTruckMakeClassifier
-    from backend.vehicles.vehicle_type import UltralyticsVehicleTypeClassifier
 
     replay = args.replay is not None
+    files, urls, source = {}, {}, args.root
     if replay:
         folders = [Path(r).expanduser() for r in args.replay]
         files = replay_files(folders)
         if not files:
             sys.exit(f"No recordings under {', '.join(map(str, folders))}")
-        if len(folders) == 1 and all(len(fs) == 1 for fs in files.values()):   # one hour
-            hour = folders[0]
-            configs = load_camera_configs(args.config, videos_dir=hour)
-        else:
-            hour = folders[0] if len(folders) == 1 else Path(f"{folders[0]} +{len(folders) - 1}")
-            configs = load_camera_configs(args.config, videos_dir=args.offsets_from)
-            if not args.offsets_from:
-                configs = {c: dataclasses.replace(cfg, clock_offsets=((0.0, 0.0),))
-                           for c, cfg in configs.items()}
+        one_hour = len(folders) == 1 and all(len(fs) == 1 for fs in files.values())
+        configs = load_configs(args, folders[0] if one_hour else None)
+        source = str(folders[0]) if len(folders) == 1 else f"{folders[0]} +{len(folders) - 1}"
         first = min((fs[0] for fs in files.values()), key=lambda p: p.name.split("_", 1)[1])
         last = max((fs[-1] for fs in files.values()), key=lambda p: p.name.split("_", 1)[1])
         print(f"{sum(map(len, files.values()))} files, {first.name} .. {last.name}", flush=True)
     else:
-        configs = load_camera_configs(args.config, videos_dir=args.offsets_from)
-        if not args.offsets_from:
-            configs = {c: dataclasses.replace(cfg, clock_offsets=((0.0, 0.0),))
-                       for c, cfg in configs.items()}
-        files = {}
-    urls = {}
-    if args.rtsp and not replay:
-        urls = load_stream_urls(args.env)             # {port: url}; never printed
-        if not urls:
-            sys.exit(f"No RTSP_CAM_ lines in {args.env}")
+        configs = load_configs(args)
+        if args.rtsp:
+            urls = load_stream_urls(args.env)
+            if not urls:
+                sys.exit(f"No RTSP_CAM_ lines in {args.env}")
+            source = "camera streams"
     cameras = [c for c, cfg in configs.items() if cfg.role != "ignore"
                and (not replay or c in files) and (not urls or c in urls)]
     try:
@@ -279,17 +288,14 @@ def main():
     except ValueError as e:
         sys.exit(f"--camera-sample-every: {e}")
     configs = {c: at_frame_rate(cfg, every[c]) if c in every else cfg for c, cfg in configs.items()}
-    other_rate = {c: n for c, n in every.items() if n != BASE_SAMPLE_EVERY}
-    roles = {c: configs[c].role for c in configs}
-    source = ("Replaying " + str(hour) if replay
-              else "Live from the camera streams" if urls else "Live from " + args.root)
-    print(f"{source}: cameras {', '.join(cameras)}", flush=True)
+    where = "Replaying " + source if replay else "Live from " + ("the " if urls else "") + source
+    print(f"{where}: cameras {', '.join(cameras)}", flush=True)
     print("Frames per second: " + ", ".join(f"{c} {20 / every[c]:g}" for c in cameras), flush=True)
+    return Setup(cameras, configs, every, replay, source, files, urls)
 
-    engine = make_engine(args.db)
-    init_schema(engine)
-    spool = CropSpool(Path(args.spool).expanduser() / datetime.now().strftime("%Y%m%d-%H%M%S"), roles)
 
+def start_ocr(args, roles):
+    """Start the OCR process and wait until PaddleOCR is loaded: (process, jobs queue, results queue)."""
     ctx = mp.get_context("spawn")
     jobs, results = ctx.Queue(), ctx.Queue()
     ocr = ctx.Process(target=ocr_worker, daemon=True, args=(
@@ -301,19 +307,30 @@ def main():
     assert kind == "ready"
     print(f"Plates: {args.plate_mode}" + (f" ({args.plate_weights})" if args.plate_mode != "ocr" else "")
           + (f" on cameras {', '.join(args.plate_cameras)} only" if args.plate_cameras else ""), flush=True)
+    return ocr, jobs, results
 
-    track_writer = TrackWriter(args.save_tracks) if args.save_tracks else None
-    tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf),
-                                 sample_every=other_rate)
-    classifier = UltralyticsVehicleTypeClassifier()
-    make_model = None
-    if not args.no_make:
-        if Path(args.make_weights).exists() and Path(args.make_card).exists():
-            make_model = UltralyticsTruckMakeClassifier(args.make_weights, args.make_card)
-            print(f"Truck make: {', '.join(make_model.classes)} on camera 561 "
-                  f"(T={make_model.temperature:g}, unknown < {make_model.unknown_threshold:g})", flush=True)
-        else:
-            print(f"Truck make: no model at {args.make_weights} — make left empty", flush=True)
+
+def load_make_model(args):
+    """The truck make classifier, or None when switched off or not on this machine."""
+    from backend.vehicles.truck_make import UltralyticsTruckMakeClassifier
+
+    if args.no_make:
+        return None
+    if not (Path(args.make_weights).exists() and Path(args.make_card).exists()):
+        print(f"Truck make: no model at {args.make_weights} — make left empty", flush=True)
+        return None
+    model = UltralyticsTruckMakeClassifier(args.make_weights, args.make_card)
+    print(f"Truck make: {', '.join(model.classes)} on camera 561 "
+          f"(T={model.temperature:g}, unknown < {model.unknown_threshold:g})", flush=True)
+    return model
+
+
+def make_recorder(args, setup: Setup, engine, send_job, make_model, spool):
+    """The PassRecorder of this run, saving its pictures under --live-dir."""
+    import cv2
+    from backend.records.page_files import write_pass_evidence, write_pass_thumbnail
+    from backend.records.pass_recorder import PassRecorder
+
     live_dir = Path(args.live_dir)
 
     def save_thumbnail(uid, crop):
@@ -327,177 +344,277 @@ def main():
         except (OSError, ValueError, cv2.error) as e:  # a picture must not cost the truck's result
             print(f"  no evidence pictures for {uid}: {type(e).__name__}", flush=True)
 
-    recorder = PassRecorder(engine, jobs.put, source="replay" if replay else "live",
-                            thumbnail=save_thumbnail, make_model=make_model,
-                            prefetch=not args.no_prefetch,
-                            light_max_height={c: k.light_max_height_px for c, k in configs.items()
-                                              if k.light_max_height_px is not None},
-                            sample_every=other_rate, evidence=save_evidence, discard=spool.remove,
-                            code_fuser=CODE_FUSERS[args.code_fuser]())
+    return PassRecorder(engine, send_job, source="replay" if setup.replay else "live",
+                        thumbnail=save_thumbnail, make_model=make_model,
+                        prefetch=not args.no_prefetch,
+                        light_max_height={c: k.light_max_height_px for c, k in setup.configs.items()
+                                          if k.light_max_height_px is not None},
+                        sample_every=setup.other_rate, evidence=save_evidence, discard=spool.remove,
+                        code_fuser=CODE_FUSERS[args.code_fuser]())
 
-    stop = threading.Event()
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    followers, queues, threads = {}, {}, []
-    for cam in cameras:
-        if urls:
-            f = StreamFollower(cam, urls[cam], sample_every=every[cam])
-            followers[cam], queues[cam] = f, queue.Queue(maxsize=4)
-            th = threading.Thread(target=decode, args=(f, queues[cam], stop), daemon=True)
-            th.start()
-            threads.append(th)
-            continue
-        skip = 0.0
-        if not replay and not args.from_hour_start:
-            current = camera_files(args.root, cam)
-            if current:
-                skip = max(0.0, (datetime.now() - current[-1][0].started_at).total_seconds() - 30)
-        f = CameraFollower(args.root, cam, live=not replay, sample_every=every[cam],
-                           files=files[cam] if replay else None, skip_s=skip)
+
+def start_decoding(args, setup: Setup, stop) -> tuple[dict, dict]:
+    """One decoder thread per camera: (followers, frame queues), both by camera."""
+    from backend.cameras.live_source import CameraFollower, StreamFollower, camera_files
+
+    followers, queues = {}, {}
+    for cam in setup.cameras:
+        if setup.urls:
+            f = StreamFollower(cam, setup.urls[cam], sample_every=setup.every[cam])
+        else:
+            skip = 0.0
+            if not setup.replay and not args.from_hour_start:
+                current = camera_files(args.root, cam)
+                if current:
+                    skip = max(0.0, (datetime.now() - current[-1][0].started_at).total_seconds() - 30)
+            f = CameraFollower(args.root, cam, live=not setup.replay, sample_every=setup.every[cam],
+                               files=setup.files[cam] if setup.replay else None, skip_s=skip)
         followers[cam], queues[cam] = f, queue.Queue(maxsize=4)
-        th = threading.Thread(target=decode, args=(f, queues[cam], stop), daemon=True)
-        th.start()
-        threads.append(th)
+        threading.Thread(target=decode, args=(f, queues[cam], stop), daemon=True).start()
+    return followers, queues
 
-    # The assembler needs each camera's reference recording, known once its follower has opened it.
-    assembler = None
-    merger = FrameMerger(queues, DONE, wait_for_all=replay)
-    latest_t: dict[str, float] = {}
-    frames_done, ocr_done, t_start = Counter(), 0, time.time()
-    next_update = next_status = next_heartbeat = 0.0
-    next_preview: dict[str, float] = {}
-    pace_start = None                                 # (wall, video t) when pacing a replay
-    pending_frames: dict[str, list] = {c: [] for c in cameras}
 
-    def handle_results(block=False):
-        nonlocal ocr_done
+class LiveRun:
+    """The main loop: sampled frames in, truck passes out (see the diagram at the top)."""
+
+    def __init__(self, args, setup: Setup, *, followers, merger, tracker, classifier, make_model,
+                 spool, recorder, results, stop):
+        self.args = args
+        self.setup = setup
+        self.cameras = list(setup.cameras)            # shrinks when a stream never connects
+        self.roles = setup.roles
+        self.followers = followers
+        self.merger = merger
+        self.tracker = tracker
+        self.classifier = classifier
+        self.make_model = make_model
+        self.spool = spool
+        self.recorder = recorder
+        self.results = results
+        self.stop = stop
+        self.live_dir = Path(args.live_dir)
+        self.track_writer = TrackWriter(args.save_tracks) if args.save_tracks else None
+        # The assembler needs each camera's reference recording, known once its follower has opened it.
+        self.assembler = None
+        self.waiting_frames: dict[str, list] = {c: [] for c in self.cameras}   # until it exists
+        self.latest_t: dict[str, float] = {}
+        self.frames_done, self.ocr_done = Counter(), 0
+        self.started = time.time()
+        self.pace_start = None                        # (wall, video t) when pacing a replay
+        self.next_update = self.next_status = self.next_heartbeat = 0.0
+        self.next_preview: dict[str, float] = {}
+
+    def run(self) -> None:
+        """Until the video ends or the program is stopped."""
+        while not self.merger.finished and not self.stop.is_set():
+            batch = self.next_batch()
+            if not batch:
+                self.take_results()
+                continue
+            self.keep_pace(batch)
+            self.prepare_assembler()
+            tracked = self.tracker.step(batch)
+            if self.track_writer is not None:
+                for sf in batch:
+                    self.track_writer.write(sf.camera, tracked.get(sf.camera, []))
+            for sf in batch:
+                self.process_frame(sf, tracked.get(sf.camera, []))
+            self.update_passes()
+            self.take_results()
+            self.report()
+
+    def next_batch(self) -> list:
+        """The next frames of all cameras (at most one each); none after --max-minutes."""
+        batch = []
+        for sf in self.merger.next_batch():
+            if self.args.max_minutes and sf.t > self.args.max_minutes * 60:
+                self.followers[sf.camera].stop()
+                continue
+            batch.append(sf)
+        if self.assembler is not None:
+            for cam, f in self.followers.items():
+                self.assembler.set_stalled(cam, f.stalled)
+        return batch
+
+    def keep_pace(self, batch) -> None:
+        """Replay with --speed: wait so that the video does not run faster than asked."""
+        if not (self.setup.replay and self.args.speed > 0):
+            return
+        t_video = min(sf.t for sf in batch)
+        if self.pace_start is None:
+            self.pace_start = (time.time(), t_video)
+        ahead = (t_video - self.pace_start[1]) / self.args.speed - (time.time() - self.pace_start[0])
+        if ahead > 0:
+            time.sleep(min(ahead, 1.0))
+
+    def prepare_assembler(self) -> None:
+        """Create the event assembler once every camera has connected (or was given up on)."""
+        from backend.detection.live_events import LiveEventAssembler
+
+        if self.assembler is not None:
+            return
+        missing = [c for c in self.cameras if not self.followers[c].reference]
+        if missing and self.setup.urls and time.time() - self.started > self.args.connect_wait_s:
+            # a camera that never connected must not hold up the others
+            print(f"No stream from camera(s) {', '.join(missing)} after {self.args.connect_wait_s:.0f} s "
+                  f"({', '.join(sorted({self.followers[c].last_error or '?' for c in missing}))}); "
+                  f"going on without them", flush=True)
+            for c in missing:
+                self.followers[c].stop()
+                self.merger.drop(c)
+                self.waiting_frames.pop(c, None)
+            self.cameras = [c for c in self.cameras if c not in missing]
+            missing = []
+        if self.cameras and not missing:
+            # only the cameras actually followed: a dropped camera has no reference recording
+            self.assembler = LiveEventAssembler({c: self.setup.configs[c] for c in self.cameras},
+                                                {c: self.followers[c].reference for c in self.cameras})
+
+    def process_frame(self, sf, dets) -> None:
+        """Type, make and OCR crops of one camera's frame, its preview, and its boxes to the assembler."""
+        self.latest_t[sf.camera] = sf.t
+        self.frames_done[sf.camera] += 1
+        if self.roles[sf.camera] != "ignore" and dets:
+            self.classify_and_save(sf, dets)
+        if time.time() >= self.next_preview.get(sf.camera, 0.0):
+            self.next_preview[sf.camera] = time.time() + self.args.preview_every_s
+            self.write_preview(sf, dets)
+        if self.assembler is None:
+            self.waiting_frames[sf.camera].append((sf.t, dets))
+        else:
+            for t, ds in self.waiting_frames.pop(sf.camera, []):
+                self.assembler.add_frame(sf.camera, t, ds)
+            self.assembler.add_frame(sf.camera, sf.t, dets)
+
+    def classify_and_save(self, sf, dets) -> None:
+        """Vehicle type and make of each box, and its crop saved for OCR."""
+        from backend.detection.live_tracking import frame_makes, frame_types, type_crops
+
+        keep, crops = type_crops(sf.image, dets)
+        self.recorder.add_types(sf.camera, frame_types(self.classifier, sf.camera, keep, crops))
+        if self.make_model is not None:
+            self.recorder.add_makes(sf.camera, frame_makes(
+                self.make_model, sf.camera, keep, crops,
+                frame_size=(sf.image.shape[1], sf.image.shape[0])))
+        for d in dets:
+            c = self.spool.save(sf.camera, d, sf.image)
+            if c is not None:
+                self.recorder.add_crop(c)
+
+    def write_preview(self, sf, dets) -> None:
+        """The camera's picture on the Cameras page, with boxes on vehicles in the entry lane."""
+        from backend.records.page_files import write_camera_preview
+
+        wall = self.assembler.wall(sf.camera, sf.t) if self.assembler else None
+        write_camera_preview(sf.camera, sf.image,
+                             [(*d.box, f"#{d.track_id}") for d in dets
+                              if in_entry_lane_now(d, self.setup.configs[sf.camera])],
+                             live_dir=self.live_dir,
+                             label=f"{sf.camera}  {wall:%H:%M:%S}" if wall else sf.camera)
+
+    def update_passes(self) -> None:
+        """Every --update-every-s of video time: assemble passes again and record what changed."""
+        now = self.video_time()
+        if now is not None and now.timestamp() >= self.next_update:
+            self.next_update = now.timestamp() + self.args.update_every_s
+            self.recorder.on_update(self.assembler.update())
+            self.spool.remove(self.recorder.drop_crops_before(self.latest_t, keep_s=900))
+
+    def take_results(self, block=False) -> None:
+        """Record the trucks the OCR process has finished; `block` waits up to 1 s for one."""
         while True:
             try:
-                uid, reads, info = results.get(timeout=1.0 if block else 0.0)
+                uid, reads, info = self.results.get(timeout=1.0 if block else 0.0)
             except queue.Empty:
                 return
-            p = recorder.on_reads(uid, reads)
-            ocr_done += 1
+            p = self.recorder.on_reads(uid, reads)
+            self.ocr_done += 1
             print(f"  final {p.entry_time:%H:%M:%S} {' '.join(p.codes) or '-':24} "
                   f"{p.size_type or '-':5} {p.vehicle_type:17} {p.capacity_class:7} "
                   f"{p.make or '-':16} "
                   f"plates {'yes' if p.plate else '-'}/{'yes' if p.trailer_plate else '-'} "
                   f"({reads.frames_read} frames, {reads.from_cache} read ahead, {info})", flush=True)
-            if not block:
-                continue
-            return
+            if block:
+                return
 
-    while not merger.finished and not stop.is_set():
-        batch = []
-        for sf in merger.next_batch():
-            if args.max_minutes and sf.t > args.max_minutes * 60:
-                followers[sf.camera].stop()
-                continue
-            batch.append(sf)
-        for cam, f in followers.items():
-            if assembler is not None:
-                assembler.set_stalled(cam, f.stalled)
-        if not batch:
-            handle_results()
-            continue
-        if replay and args.speed > 0:
-            t_video = min(sf.t for sf in batch)
-            if pace_start is None:
-                pace_start = (time.time(), t_video)
-            ahead = (t_video - pace_start[1]) / args.speed - (time.time() - pace_start[0])
-            if ahead > 0:
-                time.sleep(min(ahead, 1.0))
-        if (assembler is None and urls and time.time() - t_start > args.connect_wait_s
-                and not all(followers[c].reference for c in cameras)):
-            # a camera that never connected must not hold up the others
-            dead = [c for c in cameras if not followers[c].reference]
-            print(f"No stream from camera(s) {', '.join(dead)} after {args.connect_wait_s:.0f} s "
-                  f"({', '.join(sorted({followers[c].last_error or '?' for c in dead}))}); "
-                  f"going on without them", flush=True)
-            for c in dead:
-                followers[c].stop()
-                merger.drop(c)
-                pending_frames.pop(c, None)
-            cameras = [c for c in cameras if c not in dead]
-        if assembler is None and cameras and all(followers[c].reference for c in cameras):
-            # only the cameras actually followed: a dropped camera has no reference recording
-            assembler = LiveEventAssembler({c: configs[c] for c in cameras},
-                                           {c: followers[c].reference for c in cameras})
-        out = tracker.step(batch)
-        if track_writer is not None:
-            for sf in batch:
-                track_writer.write(sf.camera, out.get(sf.camera, []))
-        for sf in batch:
-            dets = out.get(sf.camera, [])
-            latest_t[sf.camera] = sf.t
-            frames_done[sf.camera] += 1
-            if roles[sf.camera] != "ignore" and dets:
-                keep, crops = type_crops(sf.image, dets)
-                recorder.add_types(sf.camera, frame_types(classifier, sf.camera, keep, crops))
-                if make_model is not None:
-                    recorder.add_makes(sf.camera, frame_makes(
-                        make_model, sf.camera, keep, crops,
-                        frame_size=(sf.image.shape[1], sf.image.shape[0])))
-                for d in dets:
-                    c = spool.save(sf.camera, d, sf.image)
-                    if c is not None:
-                        recorder.add_crop(c)
-            if time.time() >= next_preview.get(sf.camera, 0.0):
-                next_preview[sf.camera] = time.time() + args.preview_every_s
-                wall = assembler.wall(sf.camera, sf.t) if assembler else None
-                write_camera_preview(sf.camera, sf.image,
-                                     [(*d.box, f"#{d.track_id}") for d in dets
-                                      if in_entry_lane_now(d, configs[sf.camera])],
-                                     live_dir=live_dir,
-                                     label=f"{sf.camera}  {wall:%H:%M:%S}" if wall else sf.camera)
-            if assembler is None:
-                pending_frames[sf.camera].append((sf.t, dets))
-            else:
-                for t, ds in pending_frames.pop(sf.camera, []):
-                    assembler.add_frame(sf.camera, t, ds)
-                assembler.add_frame(sf.camera, sf.t, dets)
-        if assembler is not None:
-            now = assembler.now()
-            if now is not None and now.timestamp() >= next_update:
-                next_update = now.timestamp() + args.update_every_s
-                recorder.on_update(assembler.update())
-                spool.remove(recorder.drop_crops_before(latest_t, keep_s=900))
-        handle_results()
-        if time.time() >= next_heartbeat:
-            next_heartbeat = time.time() + 2.0
-            now = assembler.now() if assembler else None
+    def video_time(self):
+        """Clock time of the newest frame, None while the cameras are connecting."""
+        return self.assembler.now() if self.assembler else None
+
+    def report(self) -> None:
+        """The status file for the web pages (every 2 s) and a line on the terminal."""
+        from backend.records.page_files import write_status
+
+        replay = self.setup.replay
+        if time.time() >= self.next_heartbeat:
+            self.next_heartbeat = time.time() + 2.0
+            now = self.video_time()
             write_status({"mode": "replay" if replay else "live",
-                          "source": str(hour) if replay else "camera streams" if urls else args.root,
+                          "source": self.setup.source,
                           "video_time": now.isoformat() if now else None,
                           "lag_s": (datetime.now() - now).total_seconds() if now and not replay else None,
-                          "speed": args.speed if replay else 1.0,
-                          "stalled": sorted(c for c, f in followers.items() if f.stalled),
-                          "ocr_pending": len(recorder.pending), "ocr_done": ocr_done,
-                          "updated": time.time()}, live_dir=live_dir)
-        if time.time() >= next_status:
-            next_status = time.time() + args.status_every_s
-            now = assembler.now() if assembler else None
+                          "speed": self.args.speed if replay else 1.0,
+                          "stalled": sorted(c for c, f in self.followers.items() if f.stalled),
+                          "ocr_pending": len(self.recorder.pending), "ocr_done": self.ocr_done,
+                          "updated": time.time()}, live_dir=self.live_dir)
+        if time.time() >= self.next_status:
+            self.next_status = time.time() + self.args.status_every_s
+            now = self.video_time()
             lag = f", {(datetime.now() - now).total_seconds():.0f} s behind" if now and not replay else ""
             print(f"[{datetime.now():%H:%M:%S}] video {now:%H:%M:%S}{lag}; " if now else
                   f"[{datetime.now():%H:%M:%S}] starting; ", end="")
-            print(f"frames {dict(frames_done)}; OCR pending {len(recorder.pending)}, "
-                  f"done {ocr_done}", flush=True)
+            print(f"frames {dict(self.frames_done)}; OCR pending {len(self.recorder.pending)}, "
+                  f"done {self.ocr_done}", flush=True)
 
-    stop.set()
-    if track_writer is not None:
-        track_writer.close()
-    for f in followers.values():
-        f.stop()
-    if replay and assembler is not None:
-        recorder.on_update(assembler.update(final_all=True))
-        print(f"Video done in {time.time() - t_start:.0f} s; waiting for OCR of "
-              f"{len(recorder.pending)} trucks", flush=True)
-        while recorder.pending:
-            handle_results(block=True)
+    def finish(self) -> None:
+        """Stop decoding; after a replay, finish the trucks still open and wait for their OCR."""
+        self.stop.set()
+        if self.track_writer is not None:
+            self.track_writer.close()
+        for f in self.followers.values():
+            f.stop()
+        if self.setup.replay and self.assembler is not None:
+            self.recorder.on_update(self.assembler.update(final_all=True))
+            print(f"Video done in {time.time() - self.started:.0f} s; waiting for OCR of "
+                  f"{len(self.recorder.pending)} trucks", flush=True)
+            while self.recorder.pending:
+                self.take_results(block=True)
+
+
+def main():
+    args = build_parser().parse_args()
+
+    from backend.cameras.live_source import FrameMerger
+    from backend.database.passes import list_passes
+    from backend.database.tables import init_schema, make_engine
+    from backend.detection.live_tracking import CropSpool, MultiCameraTracker, UltralyticsDetector
+    from backend.vehicles.vehicle_type import UltralyticsVehicleTypeClassifier
+
+    setup = choose_source(args)
+    engine = make_engine(args.db)
+    init_schema(engine)
+    spool = CropSpool(Path(args.spool).expanduser() / datetime.now().strftime("%Y%m%d-%H%M%S"), setup.roles)
+    ocr, jobs, results = start_ocr(args, setup.roles)
+    tracker = MultiCameraTracker(UltralyticsDetector(args.model, args.imgsz, args.conf),
+                                 sample_every=setup.other_rate)
+    classifier = UltralyticsVehicleTypeClassifier()
+    make_model = load_make_model(args)
+    recorder = make_recorder(args, setup, engine, jobs.put, make_model, spool)
+
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    followers, queues = start_decoding(args, setup, stop)
+    live = LiveRun(args, setup, followers=followers,
+                   merger=FrameMerger(queues, DONE, wait_for_all=setup.replay), tracker=tracker,
+                   classifier=classifier, make_model=make_model, spool=spool, recorder=recorder,
+                   results=results, stop=stop)
+    live.run()
+    live.finish()
     jobs.put(None)
     ocr.join(timeout=60)
     final = list_passes(engine, status="final", limit=10000)
-    print(f"Done in {time.time() - t_start:.0f} s: {len(final)} final passes in {args.db}")
+    print(f"Done in {time.time() - live.started:.0f} s: {len(final)} final passes in {args.db}")
 
 
 if __name__ == "__main__":

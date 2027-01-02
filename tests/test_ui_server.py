@@ -14,7 +14,7 @@ if str(root_dir) not in sys.path:
 
 from src.dashboard_io import thumbnail_path
 from src.db import init_schema, make_engine, update_sim_clock, upsert_pass
-from src.ui_server import UIConfig, make_server
+from src.ui_server import UIConfig, make_server, security_headers
 
 from test_ui_data import profile
 
@@ -179,3 +179,16 @@ def test_evidence_pictures_and_masking(site):
         assert get(port, path)[0] == 404
     cfg.show_plates = True
     assert get(port, "/img/read/u1/trailer.jpg")[2] == b"u1_trailer"
+
+
+class TestLiveVideo:
+    def test_off_by_default(self, site):
+        _, port, _ = site
+        _, headers, body = get(port, "/api/cameras")
+        assert json.loads(body)["live_video_port"] is None
+        assert "connect-src 'self';" in headers["Content-Security-Policy"]
+
+    def test_port_allowed_only_for_connections(self):
+        csp = security_headers(8889)["Content-Security-Policy"]
+        assert "connect-src 'self' http://127.0.0.1:8889 http://localhost:8889;" in csp
+        assert csp.count("8889") == 2 and "script-src 'self';" in csp

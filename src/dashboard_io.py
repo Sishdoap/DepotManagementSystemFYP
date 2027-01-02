@@ -92,6 +92,7 @@ def clear_frames(frame_dir: Path | str = DEFAULT_FRAME_DIR) -> None:
 # rename, so the dashboard never reads half a JPEG.
 
 DEFAULT_LIVE_DIR = Path("frames/live")
+PREVIEW_MAX_SIDE = 1920   # px; the Cameras page shows one picture per row, 1280 looked soft there
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -115,7 +116,7 @@ def _jpeg(image_bgr: np.ndarray, max_side: int, quality: int = 80) -> bytes:
 
 
 def write_camera_preview(camera: str, image_bgr: np.ndarray, boxes=(), *,
-                         live_dir: Path | str = DEFAULT_LIVE_DIR, max_side: int = 1280,
+                         live_dir: Path | str = DEFAULT_LIVE_DIR, max_side: int = PREVIEW_MAX_SIDE,
                          label: Optional[str] = None) -> Path:
     """Downscaled frame of one camera with tracked boxes drawn (`boxes`: (x1, y1, x2, y2, text))."""
     import cv2

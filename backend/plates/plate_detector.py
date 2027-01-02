@@ -1,6 +1,6 @@
 """Licence-plate detector (FR4): data preparation helpers and the detector seam.
 
-The plate reader used so far (backend/text_reading/live_ocr.py + backend/plates/plate_reading.py) runs
+The plate reader used so far (backend/text_reading/truck_reads.py + backend/plates/plate_reading.py) runs
 PaddleOCR on the whole truck crop and keeps text lines that look like a
 Malaysian plate and sit low on the truck. That finds fleet numbers and
 misses small or blurred plates. FR4 asks for a trained plate detector
@@ -121,7 +121,7 @@ def read_detected_plates(reader, detector: PlateDetector, crop_rgb: np.ndarray, 
     """Plate candidates (backend.plates.plate_reading.PlateRead) of one truck crop via the detector.
 
     `truck_box` is the detection box in frame pixels and `origin` the crop's
-    top-left corner in the frame (backend.text_reading.live_ocr.SpooledCrop), so the
+    top-left corner in the frame (backend.text_reading.crops.SpooledCrop), so the
     candidates' boxes are fractions of the truck box like the OCR-only reader's.
     """
     from backend.plates.plate_reading import Fragment, plates_in_frame

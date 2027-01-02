@@ -2,7 +2,7 @@
 
 Follows the hourly files that backend/commands/record_streams.py is writing (no
 extra camera connections; backend/cameras/live_source.py), and for every truck that
-passes the checkpoint writes one row to `truck_passes` (backend/database/db.py):
+passes the checkpoint writes one row to `truck_passes` (backend/database/tables.py):
 container code(s), size/type, vehicle type, vehicle and trailer plate,
 capacity class — first as "provisional" while the truck is in view, then
 "final" once it has left and its crops have been read.
@@ -15,13 +15,13 @@ capacity class — first as "provisional" while the truck is in view, then
                                    PassRecorder (backend.records.pass_recorder)
                                         │ final event          ▲ reads
                                         ▼                      │
-                                   OCR process (PaddleOCR, backend.text_reading.live_ocr)
+                                   OCR process (PaddleOCR, backend.text_reading.truck_reads)
 
 PaddleOCR runs in its own process with the footage memory caps (detection
-side 1920 px, 6 GB GPU memory; see backend/text_reading/live_ocr.py); YOLO and the type
+side 1920 px, 6 GB GPU memory; see backend/text_reading/truck_reads.py); YOLO and the type
 classifier share one CUDA context in the main process. The OCR process
 reads a truck's crops ahead while its event is still assembling and reads
-final events first (backend.text_reading.live_ocr.OcrService); --no-prefetch turns reading
+final events first (backend.text_reading.ocr_service.OcrService); --no-prefetch turns reading
 ahead off (same results, only later).
 
 With --replay <hour folder> the same pipeline runs over a finished hour
@@ -77,8 +77,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from backend.detection.footage import (TrackWriter, at_frame_rate, in_entry_lane_now,
-                                       load_camera_configs)
+from backend.detection.tracks import TrackWriter, in_entry_lane_now
+from backend.cameras.camera_config import at_frame_rate, load_camera_configs
 from backend.cameras.frame_rate import BASE_SAMPLE_EVERY, parse_camera_rates
 from backend.container_codes.voting import CODE_FUSERS, DEFAULT_CODE_FUSER
 
@@ -91,14 +91,16 @@ def ocr_worker(jobs, results, roles, frames_per_camera, det_max_side, gpu_mem_mb
                plate_mode="ocr", plate_weights=None, plate_card=None, plate_cameras=None,
                keep_crops=None, save_reads=None):
     """OCR process: read ahead while trucks assemble (PrefetchJob), read each final
-    event (OcrJob, always first), send the reads back (backend.text_reading.live_ocr.OcrService).
+    event (OcrJob, always first), send the reads back (backend.text_reading.ocr_service.OcrService).
     With plate_mode detector/both the plate detector runs here too."""
     # Ctrl-C / SIGTERM reach the whole process group; the main process ends
     # this one by sending None after the last job.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    from backend.text_reading.live_ocr import (OcrService, PaddleTextReader, keep_job_crops,
-                                               save_code_reads)
+    from backend.text_reading.ocr_service import OcrService
+    from backend.text_reading.text_reader import PaddleTextReader
+    from backend.text_reading.crops import keep_job_crops
+    from backend.text_reading.truck_reads import save_code_reads
     from backend.records.pass_recorder import PrefetchJob
     reader = PaddleTextReader(use_gpu=use_gpu, det_max_side=det_max_side, gpu_mem_mb=gpu_mem_mb)
     detector = None
@@ -197,7 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-make", action="store_true", help="Do not predict truck make.")
     parser.add_argument("--plate-mode", choices=("ocr", "detector", "both"), default="ocr",
                         help="Plates from OCR text of the whole crop (baseline), from the trained "
-                             "plate detector, or both (backend.text_reading.live_ocr.read_crop).")
+                             "plate detector, or both (backend.text_reading.truck_reads.read_crop).")
     parser.add_argument("--plate-cameras", nargs="+", default=None,
                         help="Read plates only on these cameras (default: every plate camera, "
                              "roles cab/side/codes); container codes are not affected.")
@@ -228,7 +230,8 @@ def main():
     import cv2
     from backend.records.page_files import (write_camera_preview, write_pass_evidence,
                                             write_pass_thumbnail, write_status)
-    from backend.database.db import init_schema, list_passes, make_engine
+    from backend.database.tables import init_schema, make_engine
+    from backend.database.passes import list_passes
     from backend.detection.live_events import LiveEventAssembler
     from backend.records.pass_recorder import PassRecorder
     from backend.cameras.live_source import (CameraFollower, FrameMerger, StreamFollower,

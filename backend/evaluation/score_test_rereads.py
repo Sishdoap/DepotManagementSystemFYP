@@ -26,7 +26,7 @@ backend/evaluation/label_scoring.py):
     all cameras    every planned frame fused — the pipeline's own result
 
 FR4: vehicle and trailer plate, fused per camera and over all cameras, in
-modes ocr (frozen), detector and both (backend.text_reading.live_ocr.plates_for_mode).
+modes ocr (frozen), detector and both (backend.text_reading.truck_reads.plates_for_mode).
 
 Outputs (results/ is gitignored; no codes or plates are written):
     results/test_replays/scores/reread_scores.md
@@ -46,7 +46,7 @@ from backend.container_codes.voting import FrameRead, MultiContainerFuser
 from backend.container_codes.recovery import FAILED
 from backend.evaluation.label_scoring import (OUTCOMES, REAL, OutcomeTally, codes_outcome,
                                               pass_category, plate_key, plate_outcome)
-from backend.text_reading.live_ocr import PLATE_MODES, plates_for_mode
+from backend.text_reading.truck_reads import PLATE_MODES, plates_for_mode
 from backend.evaluation.code_accuracy import LEVELS, best_at_level, outcome
 from backend.plates.plate_reading import TRAILER, VEHICLE, PlateRead, fuse_plates
 

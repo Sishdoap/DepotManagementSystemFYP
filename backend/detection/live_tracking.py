@@ -15,7 +15,7 @@ Per tracked detection the frame processor also
   on cameras that are not ignored, when the box's short side is at least
   `min_type_px`, and, on camera 561, the truck make from the same crops (backend.vehicles.truck_make);
 - saves the crop for OCR (`CropSpool`) when the box is big enough for
-  codes or plates on that camera's role (backend.text_reading.live_ocr).
+  codes or plates on that camera's role (backend.text_reading.truck_reads).
 
 `Detector` and the tracker factory are seams: tests use fakes.
 """
@@ -29,9 +29,9 @@ from typing import Callable, Mapping, Optional, Sequence
 
 import numpy as np
 
-from backend.detection.footage import Detection, crop_box
+from backend.detection.tracks import Detection, crop_box
 from backend.cameras.frame_rate import BASE_SAMPLE_EVERY, rate_of
-from backend.text_reading.live_ocr import CODE_ROLES, PLATE_ROLES, SpooledCrop
+from backend.text_reading.crops import CODE_ROLES, PLATE_ROLES, SpooledCrop
 from backend.vehicles.truck_make import MAKE_CAMERAS, FrameMake, touches_edge
 from backend.vehicles.vehicle_type import FrameType
 

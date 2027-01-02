@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from backend.database.db import init_schema, make_engine, update_sim_clock
+from backend.database.tables import init_schema, make_engine
+from backend.database.gate_queue import update_sim_clock
 from backend.api.server import security_headers
 
 

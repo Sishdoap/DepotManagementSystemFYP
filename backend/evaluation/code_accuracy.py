@@ -42,6 +42,7 @@ from typing import Iterable, Optional, Sequence
 
 from backend.container_codes.voting import FrameRead, best_reading
 from backend.container_codes.recovery import FAILED, INFERRED, RECOVERED, VERIFIED
+from backend.container_codes.edit_distance import edit_distance
 
 LEVELS = {
     "raw": {VERIFIED},
@@ -80,17 +81,6 @@ def vehicle_outcome(preds: Sequence[str], truth) -> str:
     if preds - truth:
         return "wrong"
     return "correct" if preds == truth else "partial"
-
-
-def edit_distance(a: str, b: str) -> int:
-    """Levenshtein distance."""
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
 
 
 def char_accuracy(pred: str, truth: str) -> float:

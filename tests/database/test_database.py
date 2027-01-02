@@ -6,17 +6,17 @@ Every test runs against a fresh in-memory SQLite database, so they're fast
 
 import pytest
 
-from backend.database.db import (complete_event, drop_schema, init_schema,
-                                 insert_container_reading, insert_event, make_engine,
-                                 mean_service_time, recent_arrival_rate, recent_throughput,
-                                 record_throughput_sample, set_waiting_note,
-                                 update_event_assignment)
+from backend.database.gate_queue import (complete_event, insert_container_reading, insert_event,
+                                         mean_service_time, recent_arrival_rate, recent_throughput,
+                                         record_throughput_sample, set_waiting_note,
+                                         update_event_assignment)
+from backend.database.tables import drop_schema, init_schema, make_engine
 
 
 def stored_tracks(engine, pass_uid):
     """[(camera, track id, start, end)] stored with a pass, by start."""
     from sqlalchemy import select
-    from backend.database.db import pass_tracks as t, truck_passes as p
+    from backend.database.tables import pass_tracks as t, truck_passes as p
     with engine.connect() as conn:
         return [tuple(r) for r in conn.execute(
             select(t.c.camera, t.c.track_id, t.c.start, t.c.end).join(p, t.c.pass_id == p.c.id)
@@ -26,14 +26,14 @@ def stored_tracks(engine, pass_uid):
 def events_with(engine, status):
     """Gate events in a state, oldest first."""
     from sqlalchemy import select
-    from backend.database.db import events
+    from backend.database.tables import events
     with engine.connect() as conn:
         return conn.execute(select(events).where(events.c.status == status).order_by(events.c.arrived_at)).all()
 
 
 def readings(engine):
     from sqlalchemy import select
-    from backend.database.db import containers
+    from backend.database.tables import containers
     with engine.connect() as conn:
         return [dict(r._mapping) for r in conn.execute(select(containers))]
 
@@ -272,7 +272,7 @@ class TestTruckPasses:
                               notes=["code: also read: X"])
 
     def test_insert_and_list(self, engine):
-        from backend.database.db import list_passes, upsert_pass
+        from backend.database.passes import list_passes, upsert_pass
         pid = upsert_pass(engine, self.profile(), status="provisional", source="replay",
                           updated_at=1.0)
         rows = list_passes(engine)
@@ -284,7 +284,8 @@ class TestTruckPasses:
         assert r["end_time"] - r["entry_time"] == 50
 
     def test_upsert_rewrites_same_pass(self, engine):
-        from backend.database.db import list_passes, pass_containers, upsert_pass
+        from backend.database.passes import list_passes, upsert_pass
+        from backend.database.tables import pass_containers
         from sqlalchemy import select
         p = self.profile(codes=("EMCU6461774", "MSKU3398188"))
         pid = upsert_pass(engine, p, status="provisional", source="live")
@@ -297,7 +298,7 @@ class TestTruckPasses:
             assert list(conn.execute(select(pass_containers.c.code)).scalars()) == ["EMCU6461774"]
 
     def test_filters_and_delete(self, engine):
-        from backend.database.db import delete_pass, list_passes, upsert_pass
+        from backend.database.passes import delete_pass, list_passes, upsert_pass
         a = self.profile(uid="a")
         b = self.profile(uid="b", codes=(), plate=None)
         upsert_pass(engine, a, status="final", source="live")
@@ -310,7 +311,7 @@ class TestTruckPasses:
 
     def test_tracks_stored_replaced_and_deleted(self, engine):
         from datetime import datetime
-        from backend.database.db import delete_pass, upsert_pass
+        from backend.database.passes import delete_pass, upsert_pass
         from backend.detection.events import CameraPass
         t = datetime(2026, 11, 13, 11, 39, 0)
         p = self.profile(uid="a")
@@ -330,7 +331,7 @@ class TestTruckPasses:
         assert stored_tracks(engine, "a") == []
 
     def test_bad_status_rejected(self, engine):
-        from backend.database.db import upsert_pass
+        from backend.database.passes import upsert_pass
         with pytest.raises(ValueError):
             upsert_pass(engine, self.profile(), status="done", source="live")
         upsert_pass(engine, self.profile(), status="reading", source="live")
@@ -340,7 +341,7 @@ class TestReadonlyEngine:
     def test_reads_but_never_writes(self, tmp_path):
         from sqlalchemy import select
         from sqlalchemy.exc import OperationalError
-        from backend.database.db import events, make_readonly_engine
+        from backend.database.tables import events, make_readonly_engine
 
         path = tmp_path / "sim.db"
         rw = make_engine(f"sqlite:///{path}")
@@ -359,7 +360,7 @@ class TestReadonlyEngine:
         rw.dispose()
 
     def test_missing_file_is_an_error_not_a_new_db(self, tmp_path):
-        from backend.database.db import make_readonly_engine
+        from backend.database.tables import make_readonly_engine
         with pytest.raises(FileNotFoundError):
             make_readonly_engine(tmp_path / "nope.db")
         assert not (tmp_path / "nope.db").exists()

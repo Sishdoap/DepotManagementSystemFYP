@@ -21,7 +21,7 @@ one of them.
 Design decisions, mostly from the hand-off notes:
 
 - Input is the detector box padded by 10% per side, RGB. That is the same
-  crop as backend.detection.footage.crop_box (also used for OCR), so the crops match the
+  crop as backend.detection.tracks.crop_box (also used for OCR), so the crops match the
   training crops. OpenCV frames are BGR: callers convert before
   `predict`. A wrong colour order does not crash; it just quietly makes
   results worse.

@@ -35,7 +35,7 @@ from backend.container_codes.voting import CODE_FUSERS, resolve_shared_codes
 from backend.evaluation.label_rows import load_passes, read_csv
 from backend.evaluation.label_scoring import (CODE_LEVELS, REAL, SCORED, code_outcome, is_yes,
                                               pass_category)
-from backend.text_reading.live_ocr import fuse_event, load_code_reads
+from backend.text_reading.truck_reads import fuse_event, load_code_reads
 
 PRESENT, SPLIT = "whole-pass", "split-pass"
 DAYTIME = range(9, 16)          # hours of the main set

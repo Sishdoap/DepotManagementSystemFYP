@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from backend.detection.footage import Detection
+from backend.detection.tracks import Detection
 from backend.detection.live_tracking import frame_makes
 from backend.vehicles.truck_make import (FrameMake, TruckMakeClassifier, calibrate, fuse_make,
                                          letterbox)

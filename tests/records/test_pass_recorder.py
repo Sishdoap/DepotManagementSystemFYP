@@ -4,12 +4,14 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from backend.database.db import init_schema, list_passes, make_engine
+from backend.database.tables import init_schema, make_engine
+from backend.database.passes import list_passes
 from backend.detection.events import CameraPass, Event
-from backend.detection.footage import Detection
+from backend.detection.tracks import Detection
 from backend.container_codes.voting import FrameRead
 from backend.detection.live_events import LiveUpdate, event_id
-from backend.text_reading.live_ocr import EventReads, SpooledCrop
+from backend.text_reading.truck_reads import EventReads
+from backend.text_reading.crops import SpooledCrop
 from backend.records.pass_recorder import PassRecorder
 from backend.vehicles.vehicle_type import FrameType
 
@@ -170,7 +172,7 @@ def test_old_crop_lists_dropped_unless_in_use(engine):
 def stored_tracks(engine, pass_uid):
     """[(camera, track id, start, end)] stored with a pass, by start."""
     from sqlalchemy import select
-    from backend.database.db import pass_tracks as t, truck_passes as p
+    from backend.database.tables import pass_tracks as t, truck_passes as p
     with engine.connect() as conn:
         return [tuple(r) for r in conn.execute(
             select(t.c.camera, t.c.track_id, t.c.start, t.c.end).join(p, t.c.pass_id == p.c.id)

@@ -2,7 +2,8 @@
 
 from datetime import datetime, timedelta
 
-from backend.database.db import init_schema, make_engine, upsert_pass
+from backend.database.tables import init_schema, make_engine
+from backend.database.passes import upsert_pass
 from backend.detection.events import CameraPass
 from backend.evaluation.label_rows import LABEL_COLUMNS, PRED, load_passes, predictions, read_csv
 from backend.records.profiles import VehicleProfile

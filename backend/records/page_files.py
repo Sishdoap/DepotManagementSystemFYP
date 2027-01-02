@@ -13,7 +13,6 @@ from typing import Optional
 import numpy as np
 from PIL import Image, ImageDraw
 
-
 DEFAULT_FRAME_DIR = Path("frames")
 
 
@@ -46,7 +45,7 @@ def clear_frames(frame_dir: Path | str = DEFAULT_FRAME_DIR) -> None:
     for p in frame_dir.glob("gate_*.png"):
         p.unlink()
 
-# --- Depot cameras (FYP2 live mode) ------------------------------------------
+
 # backend/commands/run_live.py writes these files; backend/api/page_data.py reads them.
 # Same rule as above: every write goes to a temp file first, then an atomic
 # rename, so a page never gets half a JPEG.
@@ -150,14 +149,3 @@ def read_status(*, live_dir: Path | str = DEFAULT_LIVE_DIR) -> Optional[dict]:
         return json.loads((Path(live_dir) / "status.json").read_text())
     except (FileNotFoundError, ValueError):
         return None
-
-
-def mask_plate(plate: Optional[str]) -> str:
-    """Plates are personal data: keep the prefix and last digit, e.g. BQB7404 -> BQB•••4."""
-    if not plate:
-        return "—"
-    prefix = plate[:2] if plate.startswith("T/") else ""
-    body = plate[len(prefix):]
-    letters = len(body) - len(body.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
-    keep = body[:letters]
-    return prefix + keep + "•" * max(0, len(body) - letters - 1) + body[-1:]

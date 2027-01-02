@@ -52,8 +52,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Optional
 
-from backend.detection.footage import (CAMERA_ROLES, CameraConfig, Detection, RecordingInfo,
-                                       entry_progress, group_by_track, pass_rejections, wall_clock)
+from backend.cameras.camera_config import CAMERA_ROLES, CameraConfig
+from backend.detection.tracks import Detection, entry_progress, group_by_track, pass_rejections
+from backend.cameras.recording_names import RecordingInfo, wall_clock
 
 
 @dataclass(frozen=True)

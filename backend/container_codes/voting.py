@@ -1,7 +1,7 @@
 """Fuse per-frame container-code readings into one code per truck (FR1).
 
 A truck passing camera 558 is read on 5-50 frames, at four rotations each
-(backend/text_reading/live_ocr.py). Single reads are unreliable on footage: a frame
+(backend/text_reading/truck_reads.py). Single reads are unreliable on footage: a frame
 caught mid-glare reads nothing, a wrong rotation turns door-plate text into
 a well-formed but bogus code, and non-container text (fleet numbers,
 plates, "INFINITY" on a cab) sometimes passes as an *inferred* code — the
@@ -298,7 +298,7 @@ class SplitPassFuser(ReadFuser):
         return code, score, n
 
     def _apart(self, a: str, b: str) -> bool:
-        from backend.evaluation.code_accuracy import edit_distance          # ocr_eval imports this module
+        from backend.container_codes.edit_distance import edit_distance          # ocr_eval imports this module
         return edit_distance(a, b) >= self.min_distance
 
     def fuse(self, reads: Sequence[FrameRead]) -> FusedRead:

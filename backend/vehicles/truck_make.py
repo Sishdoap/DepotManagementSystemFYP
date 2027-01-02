@@ -18,7 +18,7 @@ Design decisions, from the card and the other repo's predict.py:
   the model was never trained or tested on other views, so other cameras'
   crops are not classified (`MAKE_CAMERAS`).
 - Input is the detector box padded by 10% per side, RGB — the same crop as
-  backend.detection.footage.crop_box, so it matches the training crops. The card's
+  backend.detection.tracks.crop_box, so it matches the training crops. The card's
   `letterbox` flag says whether to pad to a grey square first (false for
   the shipped model: Ultralytics' own short-side resize + centre crop).
 - Probabilities are mapped by class name (model.names is alphabetical),

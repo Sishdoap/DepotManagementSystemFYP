@@ -5,7 +5,9 @@ from datetime import datetime, timedelta
 import pytest
 
 from backend.detection.events import CameraPass, assemble_events, camera_chain, extract_events
-from backend.detection.footage import CameraConfig, Detection, RecordingInfo
+from backend.cameras.camera_config import CameraConfig
+from backend.detection.tracks import Detection
+from backend.cameras.recording_names import RecordingInfo
 
 T0 = datetime(2026, 8, 12, 9, 0, 0)
 CHAIN = ["561", "558", "559"]

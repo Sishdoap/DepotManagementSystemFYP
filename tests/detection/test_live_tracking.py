@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from backend.detection.footage import Detection
+from backend.detection.tracks import Detection
 from backend.detection.live_tracking import (CropSpool, Detector, MultiCameraTracker, frame_types,
                                              type_crops)
 

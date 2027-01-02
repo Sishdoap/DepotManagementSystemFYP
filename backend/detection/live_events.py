@@ -47,7 +47,9 @@ from datetime import datetime, timedelta
 from typing import Mapping, Optional
 
 from backend.detection.events import Event, extract_events
-from backend.detection.footage import CameraConfig, Detection, RecordingInfo, wall_clock
+from backend.cameras.camera_config import CameraConfig
+from backend.detection.tracks import Detection
+from backend.cameras.recording_names import RecordingInfo, wall_clock
 
 
 def event_id(e: Event) -> str:
@@ -138,7 +140,7 @@ class LiveEventAssembler:
         return out
 
     def _may_become_pass(self, camera: str, dets: list[Detection]) -> bool:
-        """Could this unfinished track still be kept as a pass (backend.detection.footage.pass_rejections)?
+        """Could this unfinished track still be kept as a pass (backend.detection.tracks.pass_rejections)?
 
         Same lane, size and nearness limits, on the track so far.
         """

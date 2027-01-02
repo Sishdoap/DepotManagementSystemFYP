@@ -60,7 +60,7 @@ class TestLiveFiles:
         assert read_status(live_dir=tmp_path) == {"mode": "replay", "lag_s": 3.0}
 
     def test_mask_plate(self):
-        from backend.records.page_files import mask_plate
+        from backend.plates.mask import mask_plate
         assert mask_plate("BQB7404") == "BQB•••4"
         assert mask_plate("T/BF7421") == "T/BF•••1"
         assert mask_plate("WDX7232A") == "WDX••••A"

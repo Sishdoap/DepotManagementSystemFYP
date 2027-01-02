@@ -29,10 +29,11 @@ import simpy
 from backend.routing.arrival_source import ArrivalSource, PoissonArrivals, TruckReading
 from backend.records.page_files import write_gate_frame
 
-from backend.database.db import (BYPASS_GATE, complete_event, insert_container_reading,
-                                 insert_event, mean_service_time, recent_arrival_rate,
-                                 record_throughput_sample, recent_throughput, set_waiting_note,
-                                 update_event_assignment)
+from backend.database.tables import BYPASS_GATE
+from backend.database.gate_queue import (complete_event, insert_container_reading, insert_event,
+                                         mean_service_time, recent_arrival_rate,
+                                         record_throughput_sample, recent_throughput,
+                                         set_waiting_note, update_event_assignment)
 from backend.routing.router import Decision, GateState, Router, RouterState
 
 
@@ -451,7 +452,7 @@ class DepotSimulation:
     def _clock_writer_process(self):
         """Periodically write env.now to the database so the Gates page can
         compute correct wait times against simulated time, not wall-clock time."""
-        from backend.database.db import update_sim_clock
+        from backend.database.gate_queue import update_sim_clock
         while True:
             update_sim_clock(self.engine, self.env.now)
             yield self.env.timeout(1.0)   # update once per simulated second

@@ -2,11 +2,12 @@
 
 import pytest
 
-from backend.detection.footage import CameraConfig, Detection, at_frame_rate, entry_progress
+from backend.cameras.camera_config import CameraConfig, at_frame_rate
+from backend.detection.tracks import Detection, entry_progress
 from backend.cameras.frame_rate import (independent_reads, parse_camera_rates, rate_of,
                                         scaled_count, vote_gaps)
 from backend.container_codes.voting import FrameRead
-from backend.text_reading.live_ocr import EventReads, fuse_event
+from backend.text_reading.truck_reads import EventReads, fuse_event
 from backend.plates.plate_reading import VEHICLE, PlateRead
 
 LANE = ((0, 0), (5000, 0), (5000, 1440), (0, 1440))

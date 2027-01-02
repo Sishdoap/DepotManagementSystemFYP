@@ -290,8 +290,8 @@ class TestSplitPassFuser:
 
 
 def test_code_reads_survive_saving(tmp_path):
-    from backend.text_reading.live_ocr import (EventReads, fuse_event, load_code_reads,
-                                               save_code_reads)
+    from backend.text_reading.truck_reads import (EventReads, fuse_event, load_code_reads,
+                                                  save_code_reads)
     a = FrameRead("557", 3, "verified", "EGSU3416507", "22G1", 0, .9, 90, 800.0, (1.0, 2.0, 3.0, 4.0))
     b = FrameRead("557", 3, "failed", rotation=0, box_px=800.0)
     c = FrameRead("558", 4, "verified", "EGSU3416507", "22G1", box_px=700.0)
@@ -305,7 +305,7 @@ def test_split_pass_is_the_default_everywhere():
     """The live script and a bare fuse_event use the same, adopted rule."""
     from backend.commands.run_live import build_parser
     from backend.container_codes.voting import CODE_FUSERS, DEFAULT_CODE_FUSER, SplitPassFuser
-    from backend.text_reading.live_ocr import EventReads, fuse_event
+    from backend.text_reading.truck_reads import EventReads, fuse_event
 
     assert CODE_FUSERS[DEFAULT_CODE_FUSER] is SplitPassFuser
     assert build_parser().parse_args([]).code_fuser == DEFAULT_CODE_FUSER

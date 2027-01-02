@@ -3,7 +3,7 @@
 import random
 import pytest
 
-from backend.database.db import init_schema, make_engine
+from backend.database.tables import init_schema, make_engine
 from backend.routing.router import (RandomRouter, RoundRobinRouter, StrictFIFORouter,
                                     UnstrictFIFORouter, UnstrictFIFOv2Router)
 from backend.routing.simulation import (DepotSimulation, GateConfig, SimulationConfig,
@@ -277,7 +277,7 @@ class TestDispatch:
         router.choose = recording_choose
         make_sim(router=router, engine=engine, duration=3600, arrival_rate=2.5).run()
 
-        from backend.database.db import events
+        from backend.database.tables import events
         from sqlalchemy import select
         with engine.begin() as conn:
             rows = conn.execute(
@@ -300,7 +300,7 @@ class TestDatabaseIntegration:
         result = sim.run()
 
         # Query the database to confirm rows were written.
-        from backend.database.db import events
+        from backend.database.tables import events
         from sqlalchemy import select
         with engine.begin() as conn:
             rows = conn.execute(select(events)).all()
@@ -310,7 +310,7 @@ class TestDatabaseIntegration:
         engine = make_engine("sqlite:///:memory:")
         init_schema(engine)
         make_sim(router=StrictFIFORouter(), engine=engine).run()
-        from backend.database.db import containers
+        from backend.database.tables import containers
         from sqlalchemy import func, select
         with engine.begin() as conn:
             assert conn.execute(select(func.count()).select_from(containers)).scalar() == 0

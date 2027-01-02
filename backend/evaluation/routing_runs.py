@@ -23,7 +23,7 @@ from typing import Callable
 
 import numpy as np
 
-from backend.database.db import init_schema, make_engine
+from backend.database.tables import init_schema, make_engine
 from backend.routing.router import Router
 from backend.routing.simulation import DepotSimulation, GateConfig, SimulationConfig
 

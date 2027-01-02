@@ -37,9 +37,10 @@ import sys
 import time
 from pathlib import Path
 
-from backend.detection.footage import load_camera_configs
-from backend.text_reading.live_ocr import (CODE_ROLES, _load_rgb, load_kept_crops, plan_reads,
-                                           reads_plates, read_crop_all_modes)
+from backend.cameras.camera_config import load_camera_configs
+from backend.text_reading.crops import (CODE_ROLES, _load_rgb, load_kept_crops, plan_reads,
+                                        reads_plates)
+from backend.text_reading.truck_reads import read_crop_all_modes
 
 READ_COLUMNS = ["pass_uid", "camera", "frame", "t", "box_px", "planned", "rotation", "status",
                 "code", "size_type", "edits", "mean_conf"]
@@ -82,7 +83,7 @@ def main():
     check_sha(args.plate_weights, frozen["models"]["plate_detector"]["sha256"])
     roles = {c: cfg.role for c, cfg in load_camera_configs(args.config).items()}
 
-    from backend.text_reading.live_ocr import PaddleTextReader
+    from backend.text_reading.text_reader import PaddleTextReader
     from backend.plates.plate_detector import UltralyticsPlateDetector
     d = frozen["run_live_defaults"]
     reader = PaddleTextReader(use_gpu=True, det_max_side=d["det_max_side"], gpu_mem_mb=d["gpu_mem_mb"])

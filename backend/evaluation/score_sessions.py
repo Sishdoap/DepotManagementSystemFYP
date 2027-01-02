@@ -23,7 +23,7 @@ from backend.evaluation.score_test_rereads import load_pass_reads
 from backend.container_codes.voting import CODE_FUSERS, resolve_shared_codes
 from backend.evaluation.label_rows import load_passes, predictions, read_csv
 from backend.evaluation.label_scoring import OUTCOMES, REAL, SCORED, pass_category
-from backend.text_reading.live_ocr import EventReads, fuse_event, load_code_reads
+from backend.text_reading.truck_reads import EventReads, fuse_event, load_code_reads
 from backend.vehicles.vehicle_type import reported_class
 from backend.records.visit_lookup import make_query, rank_visits
 

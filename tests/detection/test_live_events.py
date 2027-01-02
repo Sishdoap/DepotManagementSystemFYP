@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from backend.detection.events import extract_events
-from backend.detection.footage import (CameraConfig, Detection, RecordingInfo, load_camera_configs,
-                                       parse_recording_name)
+from backend.cameras.camera_config import CameraConfig, load_camera_configs
+from backend.detection.tracks import Detection
+from backend.cameras.recording_names import RecordingInfo, parse_recording_name
 from backend.detection.live_events import LiveEventAssembler, event_id
 from backend.cameras.live_source import replay_files
 

@@ -23,7 +23,7 @@ Design decisions:
     web framework to install, and the load is a handful of requests every
     two seconds from one browser.
   * Read-only by construction: nothing is ever written, both databases opened with
-    backend.database.db.make_readonly_engine, files served only from fixed folders with
+    backend.database.tables.make_readonly_engine, files served only from fixed folders with
     fixed name patterns (no client-supplied paths are joined blindly;
     resolved paths must stay inside their folder).
   * The lookup is the one POST. It writes nothing either; the numbers travel in
@@ -61,7 +61,7 @@ from sqlalchemy.engine import Engine
 
 from backend.api import page_data
 from backend.records.page_files import thumbnail_path
-from backend.database.db import make_readonly_engine
+from backend.database.tables import make_readonly_engine
 from backend.records.visit_lookup import make_query
 
 STATIC_NAME = re.compile(r"^[a-z0-9_-]+\.(html|css|js|svg|ico)$")

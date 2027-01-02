@@ -6,7 +6,8 @@ import json
 import pytest
 
 from backend.api import page_data
-from backend.database.db import init_schema, list_passes, make_engine, upsert_pass
+from backend.database.tables import init_schema, make_engine
+from backend.database.passes import list_passes, upsert_pass
 from backend.records.visit_lookup import (ExactMatcher, clean_plate, make_query, query_warnings,
                                           rank_visits, split_codes)
 

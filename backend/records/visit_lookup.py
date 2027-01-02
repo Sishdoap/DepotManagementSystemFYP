@@ -2,7 +2,7 @@
 
 The depot's own system holds the correct container number, vehicle plate and
 trailer plate of every truck. Staff type any of them, and this module ranks the
-stored passes (backend.database.db truck_passes) by how well they agree, so the pictures of
+stored passes (backend.database.tables truck_passes) by how well they agree, so the pictures of
 that visit can be opened (frontend/lookup.html, POST /api/lookup).
 
 Design decisions:
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional
 
 from backend.container_codes.recovery import is_valid_container_code
-from backend.evaluation.code_accuracy import edit_distance
+from backend.container_codes.edit_distance import edit_distance
 
 CODE, PLATE, TRAILER = "code", "plate", "trailer"
 MAX_CODES = 2                 # a trailer carries at most two containers
@@ -71,7 +71,7 @@ class IdentifierMatch:
 
 @dataclass(frozen=True)
 class VisitMatch:
-    visit: Mapping            # a row of backend.database.db.list_passes
+    visit: Mapping            # a row of backend.database.passes.list_passes
     matches: tuple[IdentifierMatch, ...]
     score: int
 

@@ -6,7 +6,9 @@ import numpy as np
 
 from backend.records.page_files import evidence_path, write_pass_evidence
 from backend.container_codes.voting import FrameRead
-from backend.text_reading.live_ocr import EventReads, SpooledCrop, TextBox, TextReader, read_crop
+from backend.text_reading.truck_reads import EventReads, read_crop
+from backend.text_reading.crops import SpooledCrop
+from backend.text_reading.text_reader import TextBox, TextReader
 from backend.plates.plate_reading import PlateRead
 from backend.records.evidence import Evidence, choose_evidence, code_region, render
 

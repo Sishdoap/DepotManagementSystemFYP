@@ -65,7 +65,7 @@ def _mismatches(part: str, code: str) -> int:
 
 
 def code_region(boxes: Sequence, code: str) -> Optional[Box]:
-    """Box around the text lines (`backend.text_reading.live_ocr.TextBox`) that spell `code`, or None.
+    """Box around the text lines (`backend.text_reading.text_reader.TextBox`) that spell `code`, or None.
 
     A line belongs to the code if at least three characters match a stretch of
     it with at most one in four wrong. The longest match is the start; other
@@ -117,7 +117,7 @@ def choose_evidence(codes: Sequence[str], plate: Optional[str], trailer: Optiona
                     reads, crops: Iterable) -> list[Evidence]:
     """The frame to show for each reported value.
 
-    `reads` is the event's `backend.text_reading.live_ocr.EventReads`, `crops` its `SpooledCrop`s.
+    `reads` is the event's `backend.text_reading.truck_reads.EventReads`, `crops` its `SpooledCrop`s.
     """
     by_frame = {(c.camera, c.frame): c for c in crops}
     out = []

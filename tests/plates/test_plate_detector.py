@@ -5,7 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.text_reading.live_ocr import SpooledCrop, TextBox, TextReader, read_crop
+from backend.text_reading.crops import SpooledCrop
+from backend.text_reading.text_reader import TextBox, TextReader
+from backend.text_reading.truck_reads import read_crop
 from backend.plates.plate_detector import (PlateBox, PlateDetector, parse_boxes, plate_patch,
                                            read_detected_plates, region_yolo_lines)
 
@@ -108,7 +110,7 @@ def test_region_lines_clip_and_drop_outside_boxes():
 
 
 def test_read_crop_all_modes_matches_each_mode_and_both_is_the_union():
-    from backend.text_reading.live_ocr import plates_for_mode, read_crop_all_modes
+    from backend.text_reading.truck_reads import plates_for_mode, read_crop_all_modes
     from backend.plates.plate_reading import VEHICLE, fuse_plates
     det = FakeDetector([PLATE])
     _, ocr, dplates = read_crop_all_modes(FakeReader(), IMG, crop(), codes=False, plates=True,
@@ -133,13 +135,13 @@ def test_read_crop_all_modes_matches_each_mode_and_both_is_the_union():
 
 
 def test_read_crop_all_modes_without_detector_has_no_detector_reads():
-    from backend.text_reading.live_ocr import read_crop_all_modes
+    from backend.text_reading.truck_reads import read_crop_all_modes
     _, ocr, dplates = read_crop_all_modes(FakeReader(), IMG, crop(), codes=False, plates=True)
     assert [r.plate for r in ocr] == ["WDX7232"] and dplates == []
 
 
 def test_keep_job_crops_round_trip(tmp_path):
-    from backend.text_reading.live_ocr import keep_job_crops, load_kept_crops
+    from backend.text_reading.crops import keep_job_crops, load_kept_crops
     src_dir = tmp_path / "spool" / "561"
     src_dir.mkdir(parents=True)
     a = src_dir / "1_7.jpg"

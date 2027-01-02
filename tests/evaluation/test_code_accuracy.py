@@ -1,8 +1,9 @@
 """Tests for FR1 scoring helpers."""
 
 from backend.container_codes.voting import FrameRead
-from backend.evaluation.code_accuracy import (at_level, best_at_level, char_accuracy,
-                                              edit_distance, outcome, vehicle_outcome)
+from backend.evaluation.code_accuracy import (at_level, best_at_level, char_accuracy, outcome,
+                                              vehicle_outcome)
+from backend.container_codes.edit_distance import edit_distance
 
 A, B = "EMCU6461774", "EMCU6461779"
 

@@ -7,10 +7,11 @@ from datetime import timedelta
 import pytest
 
 from backend.api import page_data
-from backend.database.db import (complete_event, init_schema, insert_container_reading,
-                                 insert_event, make_engine, record_throughput_sample,
-                                 set_waiting_note, update_event_assignment, update_sim_clock,
-                                 upsert_pass)
+from backend.database.gate_queue import (complete_event, insert_container_reading, insert_event,
+                                         record_throughput_sample, set_waiting_note,
+                                         update_event_assignment, update_sim_clock)
+from backend.database.tables import init_schema, make_engine
+from backend.database.passes import upsert_pass
 from tests.pass_samples import T0, profile
 
 

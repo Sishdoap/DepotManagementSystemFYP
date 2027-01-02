@@ -1,7 +1,7 @@
 """From live events to vehicle profiles in the database (live mode, FR5/FR6).
 
 `PassRecorder` sits between the event assembler (backend/detection/live_events.py) and
-the database (backend/database/db.py truck_passes):
+the database (backend/database/tables.py truck_passes):
 
 - Every tracked detection's vehicle-type probabilities and every saved
   OCR crop are handed to it as frames are processed (`add_types`,
@@ -15,7 +15,7 @@ the database (backend/database/db.py truck_passes):
   view and as "left" once it has left every camera (LiveUpdate.in_view),
   so the web page can show its card before the event is final. Its crops
   so far are submitted as a `PrefetchJob` whenever they change, so the OCR
-  process reads ahead (backend.text_reading.live_ocr.OcrService); the final readings are
+  process reads ahead (backend.text_reading.ocr_service.OcrService); the final readings are
   unchanged.
 - *Final* events get a thumbnail per camera (`thumbnail(uid, crop)`,
   the largest crop; on 561 the frame the make was read from — `thumbnails`
@@ -49,12 +49,13 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Callable, Optional
 
-from backend.database.db import delete_pass, upsert_pass
+from backend.database.passes import delete_pass, upsert_pass
 from backend.detection.events import Event
 from backend.cameras.frame_rate import BASE_SAMPLE_EVERY, rate_of, scaled_count, vote_gaps
 from backend.container_codes.voting import FusedRead, ReadFuser, resolve_shared_codes
 from backend.detection.live_events import LiveUpdate, event_id
-from backend.text_reading.live_ocr import EventReads, SpooledCrop, fuse_event
+from backend.text_reading.truck_reads import EventReads, fuse_event
+from backend.text_reading.crops import SpooledCrop
 from backend.records.profiles import VehicleProfile, build_profile, refresh_codes
 from backend.records.evidence import Evidence, choose_evidence
 from backend.vehicles.truck_make import (MAKE_CAMERAS, FrameMake, FusedMake, TruckMakeClassifier,
@@ -72,7 +73,7 @@ class OcrJob:
 
 @dataclass
 class PrefetchJob:
-    """A truck still assembling: its crops so far, to read ahead (backend.text_reading.live_ocr.OcrService)."""
+    """A truck still assembling: its crops so far, to read ahead (backend.text_reading.ocr_service.OcrService)."""
     pass_uid: str
     crops: list[SpooledCrop]
 
@@ -104,7 +105,7 @@ class PassRecorder:
         self.light_max_height = dict(light_max_height or {})   # side camera -> px (CameraConfig)
         self.prefetch = prefetch                      # submit PrefetchJobs for trucks still assembling
         self.prefetched: dict[str, tuple] = {}        # pass_uid -> (crop paths, left) last update
-        self.code_fuser = code_fuser                  # None = fusion.DEFAULT_CODE_FUSER
+        self.code_fuser = code_fuser                  # None = voting.DEFAULT_CODE_FUSER
         self.make_model = make_model                  # threshold + applicable types; None = no make
         self.makes: dict[tuple[str, int], dict[int, FrameMake]] = defaultdict(dict)
         self.engine = engine

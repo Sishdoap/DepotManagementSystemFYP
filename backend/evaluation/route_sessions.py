@@ -14,7 +14,8 @@ import multiprocessing as mp
 from pathlib import Path
 
 from backend.evaluation import run_gate_test as g
-from backend.database.db import list_passes, make_readonly_engine
+from backend.database.passes import list_passes
+from backend.database.tables import make_readonly_engine
 from backend.routing.gate_replay import add_readings, join_days, visit_from_label
 
 R = Path("results/test_replays")

@@ -32,7 +32,8 @@ from pathlib import Path
 
 from backend.evaluation import run_evaluation as base
 from backend.routing.arrival_source import RecordedArrivals
-from backend.database.db import init_schema, list_passes, make_engine, make_readonly_engine
+from backend.database.tables import init_schema, make_engine, make_readonly_engine
+from backend.database.passes import list_passes
 from backend.evaluation.routing_runs import bootstrap_ci
 from backend.routing.gate_replay import add_readings, code_rule_errors, join_days, visit_from_label
 from backend.routing.router import UnstrictFIFOv2Router

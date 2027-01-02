@@ -17,8 +17,8 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from backend.database.db import (init_schema, make_engine, make_readonly_engine, pass_containers,
-                                 pass_tracks, transaction, truck_passes)
+from backend.database.tables import (init_schema, make_engine, make_readonly_engine,
+                                     pass_containers, pass_tracks, transaction, truck_passes)
 
 
 def copy_passes(source, target) -> int:

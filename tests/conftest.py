@@ -6,7 +6,8 @@ from datetime import timedelta
 import pytest
 
 from backend.api.server import UIConfig, make_server
-from backend.database.db import init_schema, make_engine, upsert_pass
+from backend.database.tables import init_schema, make_engine
+from backend.database.passes import upsert_pass
 from backend.records.page_files import thumbnail_path, write_status
 from tests.pass_samples import T0, profile
 

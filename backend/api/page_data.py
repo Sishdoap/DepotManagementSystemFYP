@@ -25,7 +25,7 @@ Design decisions:
     recovered or inferred code as if it had been read cleanly.
   * Queries use SQLAlchemy Core with bound parameters.
   * Nothing here writes. The server opens both databases with
-    backend.database.db.make_readonly_engine.
+    backend.database.tables.make_readonly_engine.
 """
 
 from __future__ import annotations
@@ -39,9 +39,11 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
-from backend.records.page_files import mask_plate, read_status, thumbnail_path
-from backend.database.db import (BYPASS_GATE, containers, events, gate_throughput,
-                                 get_replay_start, get_sim_clock, list_passes)
+from backend.plates.mask import mask_plate
+from backend.records.page_files import read_status, thumbnail_path
+from backend.database.tables import BYPASS_GATE, containers, events, gate_throughput
+from backend.database.gate_queue import get_replay_start, get_sim_clock
+from backend.database.passes import list_passes
 from backend.records.visit_lookup import (ExactMatcher, LookupQuery, NearMatcher, query_warnings,
                                           rank_visits)
 

@@ -52,7 +52,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-from backend.detection.footage import RecordingInfo, VIDEO_SUFFIXES, parse_recording_name
+from backend.cameras.recording_names import RecordingInfo, VIDEO_SUFFIXES, parse_recording_name
 
 
 class GrowingFile(io.RawIOBase):

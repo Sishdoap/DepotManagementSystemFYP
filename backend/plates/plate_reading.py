@@ -1,7 +1,7 @@
 """Malaysian licence plates from OCR fragments, fused per truck (FR4).
 
 Works without a trained plate detector: PaddleOCR reads the truck crop
-(backend/text_reading/live_ocr.py) and gives each text fragment with its position; this module turns a frame's fragments into plate
+(backend/text_reading/truck_reads.py) and gives each text fragment with its position; this module turns a frame's fragments into plate
 candidates and fuses them per truck.
 
 What the footage shows (2026-11-02):

@@ -1,4 +1,4 @@
-"""Tests for reading events from spooled crops (backend/text_reading/live_ocr.py), with a fake OCR."""
+"""Tests for reading events from spooled crops (backend/text_reading/truck_reads.py), with a fake OCR."""
 
 import os
 import sys
@@ -7,9 +7,11 @@ import types
 import numpy as np
 import pytest
 
-from backend.text_reading.live_ocr import (EventReads, OcrService, ReadCache, SpooledCrop, TextBox,
-                                           TextReader, fuse_event, read_crop, read_event,
-                                           select_frames, start_paddle_ocr)
+from backend.text_reading.truck_reads import (EventReads, ReadCache, fuse_event, read_crop,
+                                              read_event)
+from backend.text_reading.ocr_service import OcrService
+from backend.text_reading.crops import SpooledCrop, select_frames
+from backend.text_reading.text_reader import TextBox, TextReader, start_paddle_ocr
 
 CODE = "EMCU6461774"          # valid check digit
 

@@ -8,7 +8,8 @@ import pytest
 from backend.commands.run_gate_replay import add_pictures
 from backend.api import page_data
 from backend.routing.arrival_source import Arrival, PoissonArrivals, RecordedArrivals
-from backend.database.db import init_schema, make_engine, recent_arrival_rate, set_replay_start
+from backend.database.tables import init_schema, make_engine
+from backend.database.gate_queue import recent_arrival_rate, set_replay_start
 from backend.routing.gate_replay import (Visit, add_readings, code_rule_errors, join_days,
                                          timed_arrivals, visit_from_label)
 from backend.routing.router import StrictFIFORouter, UnstrictFIFOv2Router

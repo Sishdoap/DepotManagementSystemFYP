@@ -19,8 +19,9 @@ from pathlib import Path
 from backend.evaluation.run_gate_test import GATES, load_visits
 from backend.routing.arrival_source import RecordedArrivals
 from backend.records.page_files import clear_frames, thumbnail_path
-from backend.database.db import (drop_schema, init_schema, list_passes, make_engine,
-                                 make_readonly_engine, set_replay_start)
+from backend.database.tables import drop_schema, init_schema, make_engine, make_readonly_engine
+from backend.database.passes import list_passes
+from backend.database.gate_queue import set_replay_start
 from backend.routing.gate_replay import timed_arrivals
 from backend.routing.router import UnstrictFIFOv2Router
 from backend.routing.simulation import DepotSimulation, SimulationConfig

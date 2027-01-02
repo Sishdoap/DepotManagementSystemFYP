@@ -257,6 +257,41 @@ def camera_tiles(live_dir: Path | str, *, now: Optional[float] = None) -> list[d
 
 # --- simulated gates -------------------------------------------------------------------
 
+def _throughput_history(rows, sim_now: float, history_min: int) -> dict[str, list[int]]:
+    """Trucks served per gate and minute; index 0 is the current minute."""
+    history = {g: [0] * history_min for g in GATE_IDS}
+    for r in rows:
+        ago = int((sim_now - r.window_start) // 60)
+        if r.gate_id in history and 0 <= ago < history_min:
+            history[r.gate_id][ago] += int(r.trucks_served or 0)
+    return history
+
+
+def _gate_cards(at_gate, throughput, sim_now: float, show_plates: bool, gate_frame_dir) -> list[dict]:
+    """One card per gate: the truck in it, its picture and how the gate has been doing."""
+    gates = []
+    for g in GATE_IDS:
+        cur = next((r for r in at_gate if r.assigned_gate == g), None)
+        frame = Path(gate_frame_dir) / f"gate_{g}.png" if gate_frame_dir else None
+        try:
+            frame_mtime = frame.stat().st_mtime if frame else None
+        except FileNotFoundError:
+            frame_mtime = None
+        gates.append({
+            "gate": g,
+            "busy": cur is not None,
+            "plate": _plate(cur.plate, show_plates) if cur else None,
+            "since_s": _round(sim_now - cur.assigned_at, 0) if cur else None,
+            "waited_s": _round(cur.assigned_at - cur.arrived_at, 0) if cur else None,
+            "reason": cur.routing_reason if cur else None,
+            "served_window": int(throughput[g].trucks) if g in throughput else 0,
+            "avg_service_s": _round(throughput[g].avg_service, 1) if g in throughput else None,
+            "has_frame": frame_mtime is not None,
+            "frame_mtime": frame_mtime,          # lets the page reload the image only when it changed
+        })
+    return gates
+
+
 def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path | str | None = None,
               window_s: int = 600, history_min: int = 30, n_reads: int = 20) -> dict:
     """Queue, gate occupancy, throughput and recent code reads of the gate simulator.
@@ -312,33 +347,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
             .order_by(containers.c.recorded_at.desc()).limit(n_reads)
         ).all()
 
-    history = {g: [0] * history_min for g in GATE_IDS}   # index 0 = this minute
-    for r in hist:
-        ago = int((sim_now - r.window_start) // 60)
-        if r.gate_id in history and 0 <= ago < history_min:
-            history[r.gate_id][ago] += int(r.trucks_served or 0)
-
     replay_start = get_replay_start(engine)
-    gates = []
-    for g in GATE_IDS:
-        cur = next((r for r in at_gate if r.assigned_gate == g), None)
-        frame = Path(gate_frame_dir) / f"gate_{g}.png" if gate_frame_dir else None
-        try:
-            frame_mtime = frame.stat().st_mtime if frame else None
-        except FileNotFoundError:
-            frame_mtime = None
-        gates.append({
-            "gate": g,
-            "busy": cur is not None,
-            "plate": _plate(cur.plate, show_plates) if cur else None,
-            "since_s": _round(sim_now - cur.assigned_at, 0) if cur else None,
-            "waited_s": _round(cur.assigned_at - cur.arrived_at, 0) if cur else None,
-            "reason": cur.routing_reason if cur else None,
-            "served_window": int(tp[g].trucks) if g in tp else 0,
-            "avg_service_s": _round(tp[g].avg_service, 1) if g in tp else None,
-            "has_frame": frame_mtime is not None,
-            "frame_mtime": frame_mtime,          # lets the page reload the image only when it changed
-        })
     return {
         "running": True,
         "sim_now": sim_now,
@@ -346,7 +355,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         "waiting": [{"id": r.id, "plate": _plate(r.plate, show_plates),
                      "waited_s": _round(sim_now - r.arrived_at, 0), "note": r.routing_reason}
                     for r in waiting],
-        "gates": gates,
+        "gates": _gate_cards(at_gate, tp, sim_now, show_plates, gate_frame_dir),
         "avg_wait_s": _round(avg_wait, 1),
         "served_total": int(served or 0),
         "bypassed_total": int(bypassed[0]),
@@ -354,7 +363,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         # Depot time being replayed; None when the trucks are made up.
         "replay_time": (None if replay_start is None else
                         datetime.fromtimestamp(replay_start + sim_now).strftime("%d %b %Y, %H:%M")),
-        "history": history,
+        "history": _throughput_history(hist, sim_now, history_min),
         "reads": [{
             "recorded_at": r.recorded_at, "gate": r.assigned_gate,
             "plate": _plate(r.plate, show_plates), "raw": r.raw_code, "final": r.recovered_code,

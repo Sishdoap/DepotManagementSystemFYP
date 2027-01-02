@@ -249,6 +249,81 @@ function renderCameras(cameras, containerId) {
   }
 }
 
+// --- live video (Cameras page) ------------------------------------------------------
+// Smooth video straight from the cameras through the local video program
+// (scripts/serve_live_video.py), over WebRTC. It has no boxes: those are drawn on
+// the pipeline's stills ("Detection view"), which stay underneath and show
+// whenever a camera's video is missing.
+const VIDEO_RETRY_MS = 8000, VIDEO_FROZEN_MS = 8000;
+const videos = new Map();     // camera -> {pc, video, playing, frames, moved, retryAt, session}
+let view = sessionStorage.getItem("cameraview") === "detect" ? "detect" : "live";
+
+function stopVideo(cam) {
+  const v = videos.get(cam);
+  if (!v) return;
+  videos.delete(cam);
+  v.pc.close();
+  v.video.remove();
+  if (v.session) fetch(v.session, { method: "DELETE" }).catch(() => {});
+}
+
+async function startVideo(cam, port) {
+  const tile = camTiles.get(`cams:${cam}`);
+  const video = el("video", { class: "hidden", "aria-label": `Camera ${cam}, live video` });
+  video.muted = video.autoplay = video.playsInline = true;
+  const pc = new RTCPeerConnection();
+  const v = { pc, video, playing: false, frames: 0, moved: Date.now(), retryAt: 0, session: null };
+  videos.set(cam, v);
+  tile.root.prepend(video);
+  pc.addTransceiver("video", { direction: "recvonly" });
+  pc.ontrack = (e) => { video.srcObject = new MediaStream([e.track]); };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    const url = `http://${location.hostname}:${port}/cam${cam}/whep`;
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: pc.localDescription.sdp });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const where = r.headers.get("Location");
+    v.session = where ? new URL(where, url).href : null;
+    const sdp = await r.text();
+    if (videos.get(cam) !== v) { if (v.session) fetch(v.session, { method: "DELETE" }).catch(() => {}); return; }
+    await pc.setRemoteDescription({ type: "answer", sdp });
+    v.moved = Date.now();
+  } catch (e) {
+    v.retryAt = Date.now() + VIDEO_RETRY_MS;
+  }
+}
+
+// Called on every refresh: starts missing videos, notices frozen ones, and says per camera what is shown.
+function renderVideos(data) {
+  const offered = data.live_video_port && data.status.mode !== "replay";   // a replay is not today's video
+  $("viewbar").classList.toggle("hidden", !offered);
+  const live = offered && view === "live";
+  for (const b of $("viewbar").children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+  $("viewnote").textContent = live
+    ? "Live video straight from the cameras. Boxes around vehicles are in the detection view."
+    : "Latest frame from the pipeline with its tracked vehicles boxed, every ~2 s.";
+  for (const { camera } of data.cameras) {
+    const tile = camTiles.get(`cams:${camera}`);
+    if (!live) stopVideo(camera);
+    else {
+      const v = videos.get(camera), now = Date.now();
+      if (!v) startVideo(camera, data.live_video_port);
+      else {
+        const frames = v.video.getVideoPlaybackQuality().totalVideoFrames;   // currentTime runs on without a picture
+        if (frames !== v.frames) { v.frames = frames; v.moved = now; v.playing = true; }
+        else if (now - v.moved > VIDEO_FROZEN_MS) v.playing = false;
+        if (v.retryAt ? now >= v.retryAt : now - v.moved > 2 * VIDEO_FROZEN_MS) { stopVideo(camera); startVideo(camera, data.live_video_port); }
+      }
+    }
+    const playing = live && Boolean(videos.get(camera)?.playing);
+    if (live) {
+      videos.get(camera).video.classList.toggle("hidden", !playing);
+      if (playing) { tile.img.classList.add("hidden"); tile.ph.classList.add("hidden"); }
+      tile.state.textContent = playing ? "live video" : "connecting to live video…";
+    }
+  }
+}
+
 // --- gates -----------------------------------------------------------------------------
 function gateMetrics(g) {
   if (!g.available) return [metric("Gate simulator", "—", g.reason)];
@@ -337,6 +412,7 @@ async function cameras() {
   const [cams, p] = await Promise.all([getJSON("/api/cameras"), getJSON("/api/passes?cards=0")]);
   renderStatus(cams.status);
   renderCameras(cams.cameras, "cams");
+  renderVideos(cams);
   if (!cams.cameras.some((c) => c.has_frame))
     notice("No camera frames yet: the pipeline writes them while it runs.");
   else notice(null);
@@ -514,7 +590,17 @@ async function refresh() {
   tick++;
   if (page !== "about" && !document.hidden) timer = setTimeout(refresh, REFRESH_MS);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+  else for (const cam of [...videos.keys()]) stopVideo(cam);      // frees the camera connections
+});
+if (page === "cameras") $("viewbar").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  view = b.dataset.view;
+  sessionStorage.setItem("cameraview", view);
+  refresh();
+});
 
 if (page === "trucks") {
   for (const id of ["search", "statusfilter", "houronly"]) $(id).addEventListener("input", renderTruckTable);

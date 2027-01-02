@@ -70,7 +70,9 @@ section { margin-bottom: 28px; }
 
 .grid { display: grid; gap: var(--gap); }
 .grid.metrics { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
-.grid.cams { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
+/* one wide (32:9) picture per row, using the whole window */
+.grid.cams { grid-template-columns: minmax(0, 1fr); }
+body[data-page="cameras"] main { max-width: 2000px; }
 .grid.cams-small { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .grid.gates { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); }
 .grid.two { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
@@ -127,6 +129,11 @@ section { margin-bottom: 28px; }
   background: #000; border-radius: var(--radius); border: 1px solid var(--line);
 }
 .cam img { display: block; width: 100%; aspect-ratio: 32 / 9; object-fit: contain; background: #000; }
+.cam video { display: block; width: 100%; aspect-ratio: 32 / 9; object-fit: contain; background: #000; }
+.viewbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.viewbar button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; font: inherit; cursor: pointer; }
+.viewbar button:hover { border-color: var(--accent); }
+.viewbar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
 .cam .placeholder {
   aspect-ratio: 32 / 9; display: flex; align-items: center; justify-content: center;
   color: var(--muted); font-size: 13px; background: repeating-linear-gradient(45deg, #11161c 0 12px, #141a21 12px 24px);

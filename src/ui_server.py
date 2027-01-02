@@ -39,7 +39,8 @@ Design decisions:
     creates them); each request retries, and the JSON says what is missing
     instead of failing.
   * Strict Content-Security-Policy ('self' only): the pages load nothing
-    from the internet, which also keeps the viva demo working offline.
+    from the internet, which also keeps the viva demo working offline. With
+    live_video_port set they may also reach that port on this machine.
 """
 
 from __future__ import annotations
@@ -78,6 +79,15 @@ SECURITY_HEADERS = {
 }
 
 
+def security_headers(live_video_port: Optional[int] = None) -> dict[str, str]:
+    """SECURITY_HEADERS, letting the pages also reach the local video program if there is one."""
+    if live_video_port is None:
+        return SECURITY_HEADERS
+    video = " ".join(f"http://{h}:{int(live_video_port)}" for h in ("127.0.0.1", "localhost"))
+    csp = SECURITY_HEADERS["Content-Security-Policy"].replace("connect-src 'self'", f"connect-src 'self' {video}")
+    return {**SECURITY_HEADERS, "Content-Security-Policy": csp}
+
+
 @dataclass
 class UIConfig:
     web_dir: Path
@@ -86,6 +96,7 @@ class UIConfig:
     passes_db: Path
     sim_db: Path
     show_plates: bool = False
+    live_video_port: Optional[int] = None       # scripts/serve_live_video.py, if running
     _engines: dict = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -135,6 +146,8 @@ def _lookup_query(asked):
 
 
 def make_handler(cfg: UIConfig) -> type[BaseHTTPRequestHandler]:
+    headers = security_headers(cfg.live_video_port)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "DepotUI/1.0"
         sys_version = ""
@@ -148,7 +161,7 @@ def make_handler(cfg: UIConfig) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for k, v in SECURITY_HEADERS.items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.end_headers()
             if not head_only:
@@ -254,6 +267,7 @@ def make_handler(cfg: UIConfig) -> type[BaseHTTPRequestHandler]:
                 return self._json({"available": True, **view}, head_only=head_only)
             if name == "cameras":
                 return self._json({"cameras": ui_data.camera_tiles(cfg.live_dir),
+                                   "live_video_port": cfg.live_video_port,
                                    "status": ui_data.pipeline_status(cfg.live_dir)}, head_only=head_only)
             if name == "gates":
                 engine = cfg.engine("sim")

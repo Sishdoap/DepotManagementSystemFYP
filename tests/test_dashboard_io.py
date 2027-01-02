@@ -86,7 +86,7 @@ class TestLiveFiles:
         assert data[:2] == b"\xff\xd8" and mtime is not None
         from PIL import Image
         import io
-        assert Image.open(io.BytesIO(data)).size == (1280, 360)
+        assert Image.open(io.BytesIO(data)).size == (1920, 540)
         assert read_camera_preview("999", live_dir=tmp_path) == (None, None)
         assert not list(tmp_path.glob("*.tmp"))
 

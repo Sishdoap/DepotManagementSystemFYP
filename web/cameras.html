@@ -25,8 +25,11 @@
     <div id="notice" class="notice hidden" role="status"></div>
     <section>
       <h2>Entry checkpoint cameras</h2>
-      <p class="lead">Latest frame from the pipeline with its tracked vehicles boxed, every ~2 s.
-        Live video comes in a later step.</p>
+      <div class="viewbar hidden" id="viewbar" role="group" aria-label="Camera view">
+        <button type="button" data-view="live">Live video</button>
+        <button type="button" data-view="detect">Detection view</button>
+      </div>
+      <p class="lead" id="viewnote">Latest frame from the pipeline with its tracked vehicles boxed, every ~2 s.</p>
       <div class="grid cams" id="cams"></div>
     </section>
     <section>

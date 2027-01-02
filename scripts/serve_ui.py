@@ -33,11 +33,14 @@ def main():
     p.add_argument("--gate-frames", default="frames", help="simulated gate frames (gate_A.png ...)")
     p.add_argument("--port", type=int, default=8510)
     p.add_argument("--show-plates", action="store_true", help="show plates unmasked (personal data)")
+    p.add_argument("--live-video-port", type=int, default=None,
+                   help="port of scripts/serve_live_video.py; adds live video to the Cameras page")
     args = p.parse_args()
 
     cfg = UIConfig(web_dir=root_dir / "web", live_dir=Path(args.live_dir),
                    gate_frame_dir=Path(args.gate_frames), passes_db=Path(args.passes_db),
-                   sim_db=Path(args.sim_db), show_plates=args.show_plates)
+                   sim_db=Path(args.sim_db), show_plates=args.show_plates,
+                   live_video_port=args.live_video_port)
     server = make_server(cfg, port=args.port)
     print(f"Depot UI on http://127.0.0.1:{server.server_port}  "
           f"(passes: {args.passes_db}, simulator: {args.sim_db}, plates "

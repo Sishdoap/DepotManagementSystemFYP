@@ -1,6 +1,8 @@
 """Tests for reading events from spooled crops (src/live_ocr.py), with a fake OCR."""
 
+import os
 import sys
+import types
 from pathlib import Path
 
 root_dir = Path(__file__).resolve().parent.parent
@@ -8,9 +10,10 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 import numpy as np
+import pytest
 
 from src.live_ocr import (EventReads, OcrService, ReadCache, SpooledCrop, TextBox, TextReader,
-                          fuse_event, read_crop, read_event, select_frames)
+                          fuse_event, read_crop, read_event, select_frames, start_paddle_ocr)
 
 CODE = "EMCU6461774"          # valid check digit
 
@@ -151,3 +154,43 @@ def test_read_cache_keeps_the_newest():
     assert "a" not in c and "b" in c and "c" in c
     c.drop(["b", "zzz"])
     assert len(c) == 1
+
+
+class TestPaddleStart:
+    """`start_paddle_ocr` passes the detection-size and GPU-memory caps through.
+
+    A fake `paddleocr` module stands in for the real one, so the test
+    checks the settings without loading Paddle or a GPU.
+    """
+
+    @pytest.fixture
+    def fake_paddleocr(self, monkeypatch):
+        calls = []
+        module = types.ModuleType("paddleocr")
+        module.PaddleOCR = lambda **kwargs: calls.append(kwargs) or "paddle"
+        monkeypatch.setitem(sys.modules, "paddleocr", module)
+        # setenv first so teardown restores the variable the code under test sets.
+        monkeypatch.setenv("FLAGS_gpu_memory_limit_mb", "unset")
+        monkeypatch.delenv("FLAGS_gpu_memory_limit_mb")
+        return calls
+
+    def test_defaults_leave_full_resolution(self, fake_paddleocr):
+        assert start_paddle_ocr(use_gpu=False) == "paddle"
+        kwargs = fake_paddleocr[0]
+        assert kwargs["device"] == "cpu"
+        assert "text_det_limit_side_len" not in kwargs
+        assert "FLAGS_gpu_memory_limit_mb" not in os.environ
+
+    def test_caps_are_applied(self, fake_paddleocr, monkeypatch):
+        monkeypatch.delitem(sys.modules, "paddle", raising=False)
+        start_paddle_ocr(use_gpu=True, det_max_side=1920, gpu_mem_mb=4096)
+        kwargs = fake_paddleocr[0]
+        assert kwargs["device"] == "gpu"
+        assert kwargs["text_det_limit_type"] == "max"
+        assert kwargs["text_det_limit_side_len"] == 1920
+        assert os.environ["FLAGS_gpu_memory_limit_mb"] == "4096"
+
+    def test_warns_when_paddle_already_imported(self, fake_paddleocr, monkeypatch):
+        monkeypatch.setitem(sys.modules, "paddle", types.ModuleType("paddle"))
+        with pytest.warns(UserWarning, match="gpu_mem_mb not applied"):
+            start_paddle_ocr(use_gpu=True, gpu_mem_mb=4096)

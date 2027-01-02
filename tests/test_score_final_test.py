@@ -8,21 +8,21 @@ import pytest
 root = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(root), str(root / "scripts")]
 
-import make_test_label_sheet as base
 import score_final_test as sf
+from src.label_rows import LABEL_COLUMNS, PRED
 
 CODE = "CSQU3054383"
 
 
 def label(n, time, real="yes", **kw):
-    row = {c: "" for c in base.LABEL_COLUMNS}
+    row = {c: "" for c in LABEL_COLUMNS}
     row.update(row=f"h-{n:02d}", hour="h", entry_time=time, real_pass=real, checked="yes",
                vehicle_type="truck", **kw)
     return row
 
 
 def pred(**kw):
-    return {**{c: "" for c in sf.PRED}, **kw}
+    return {**{c: "" for c in PRED}, **kw}
 
 
 DUP = "duplicate of another row"

@@ -5,8 +5,7 @@ keep their packets but lack a duration and seek index: OpenCV reports a
 nonsense frame count and cannot seek. This remuxes such files
 (src.recording.repair_recording, no re-encoding). Healthy files are left
 alone. The cut-off originals are moved to `<hour folder>/cut_originals/`
-(not deleted) — find_recordings ignores subfolders, so the hour folder is
-a clean pipeline input afterwards.
+(not deleted).
 
 Usage:
     python scripts/repair_recordings.py ~/depot_recordings/2026-11-13/0700

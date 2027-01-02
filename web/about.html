@@ -34,7 +34,7 @@
         camera streams, or replaying a recorded hour. The status line says which.</li>
       <li><b>Find a visit</b>: finished trucks in the same database, searched by the numbers the depot already has.
         Results are ranked by how many numbers agree; a near match can be another truck.</li>
-      <li><b>Gates</b>: the gate simulator (<code>scripts/run_realtime_sim.py</code>).</li>
+      <li><b>Gates</b>: the gate simulator (<code>scripts/run_gate_replay.py</code>).</li>
     </ul>
 
     <h2>Assumptions</h2>
@@ -43,18 +43,17 @@
         <b>simulated</b>; there is no gate camera.</li>
       <li>Simulated service times (assumptions, not measured at the depot):
         <table>
-          <thead><tr><th>Gate</th><th>Live demo simulator</th><th>Evaluation runs</th></tr></thead>
+          <thead><tr><th>Gate</th><th>Gates page (recorded trucks)</th><th>Evaluation runs</th></tr></thead>
           <tbody>
-            <tr><td>A</td><td>90 s (± 15)</td><td>180 s</td></tr>
-            <tr><td>B</td><td>60 s (± 10)</td><td>90 s</td></tr>
-            <tr><td>C</td><td>45 s (± 8)</td><td>30 s</td></tr>
+            <tr><td>A</td><td>3 min</td><td>180 s</td></tr>
+            <tr><td>B</td><td>5 min</td><td>90 s</td></tr>
+            <tr><td>C</td><td>7 min</td><td>30 s</td></tr>
           </tbody>
         </table>
       </li>
       <li>Only trucks with a container are inspected, up to three at once; the others use a separate bypass gate. An
         inspection takes about 5 minutes on average (both from the depot operator).</li>
-      <li>The Gates page can replay the trucks recorded on 24&ndash;26 December 2026 (<code>scripts/run_gate_replay.py</code>)
-        with assumed gate times of 3, 5 and 7 minutes. Who has a container comes from hand-checked labels. Live trucks
+      <li>The Gates page replays the trucks recorded on 24&ndash;26 December 2026. Who has a container comes from hand-checked labels. Live trucks
         are not passed to the router.</li>
     </ul>
 

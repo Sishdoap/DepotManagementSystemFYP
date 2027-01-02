@@ -4,11 +4,11 @@ Each labelled vehicle of the chosen day arrives at its real time. Trucks
 with a container queue for simulated gates A/B/C (3, 5 and 7 minutes) and
 are placed by Unstrict FIFO v2; the others use the bypass gate. Pictures
 and readings are the live system's own. Writes a database and gate frames
-of its own, never depot_live.db.
+of its own.
 
 Usage:
     python scripts/run_gate_replay.py [--day 2026-12-25] [--from 10:00] [--speed 30]
-    python scripts/serve_ui.py --sim-db results/gate_replay/sim.db --gate-frames results/gate_replay/frames
+    python scripts/serve_ui.py        # its Gates page reads results/gate_replay by default
 """
 
 import argparse
@@ -27,7 +27,7 @@ from src.arrival_source import RecordedArrivals  # noqa: E402
 from src.dashboard_io import clear_frames, thumbnail_path  # noqa: E402
 from src.db import (drop_schema, init_schema, list_passes, make_engine, make_readonly_engine,  # noqa: E402
                     set_replay_start)
-from src.gate_replay import RecordedImageSource, RecordedOCRAdapter, timed_arrivals  # noqa: E402
+from src.gate_replay import timed_arrivals  # noqa: E402
 from src.router import UnstrictFIFOv2Router  # noqa: E402
 from src.simulation import DepotSimulation, SimulationConfig  # noqa: E402
 
@@ -74,11 +74,10 @@ def main():
     init_schema(engine)
     set_replay_start(engine, start.timestamp())
 
-    images = RecordedImageSource(visits)
     sim = DepotSimulation(
         config=SimulationConfig(duration_seconds=timed[-1][0] + EMPTYING_S, gates=GATES["3/5/7 min"], seed=args.seed),
-        router=UnstrictFIFOv2Router(), ocr=RecordedOCRAdapter(images), engine=engine, image_source=images,
-        fast_mode=False, realtime_factor=1.0 / args.speed, share_frames=True, frame_dir=str(frames),
+        router=UnstrictFIFOv2Router(), engine=engine,
+        fast_mode=False, realtime_factor=1.0 / args.speed, frame_dir=frames,
         arrivals=RecordedArrivals(timed))
     print(f"{args.day} from {args.start}: {len(visits)} vehicles, {sum(v.needs_inspection for v in visits)} to inspect, "
           f"{args.speed:g}x speed (~{sim.config.duration_seconds / args.speed / 60:.0f} min). Ctrl-C to stop.", flush=True)

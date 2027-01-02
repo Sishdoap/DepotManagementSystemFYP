@@ -46,8 +46,6 @@ def build_random(seed: int):
     return RandomRouter(rng=random.Random(seed))
 
 
-# ShortestQueue is omitted: with one global queue it is identical to
-# StrictFIFO with alphabetical tie-breaks (see ShortestQueueRouter).
 ROUTERS = {
     "StrictFIFO":    build_strict_fifo,
     "UnstrictFIFO":  build_unstrict_fifo,
@@ -61,7 +59,6 @@ CONFIG = EvaluationConfig(
     arrival_rates=(1.5, 1.8, 2.0, 2.2, 2.4),
     n_seeds=30,
     duration_seconds=7200.0,
-    ocr_error_rate=0.05,
 )
 
 # The router every other router is tested against, and the reference for

@@ -23,8 +23,7 @@ Design decisions:
   with the 12 Aug footage, so an hour folder is a ready-made input. A file
   only starts on a keyframe (the first one after the hour), and its name
   carries the wall-clock time its first packet arrived — the clock offset
-  to the burned-in overlay is measured afterwards
-  (scripts/measure_clock_offsets.py), as before.
+  to the burned-in overlay was measured afterwards (within about 2 s).
 - **Reconnect on any error** with back-off; a reconnect starts a new file
   (stream timestamps restart), so one hour folder can hold two files for a
   camera after a drop. Every start, file close, disconnect and error goes

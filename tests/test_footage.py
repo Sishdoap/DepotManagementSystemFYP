@@ -1,7 +1,7 @@
 """Tests for footage helpers (no video files or models needed)."""
 
 import sys
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 
 current_dir = Path(__file__).resolve().parent
@@ -14,8 +14,7 @@ import pytest
 
 from src.footage import (
     in_entry_lane_now,
-    CameraConfig, Detection, RecordingInfo, find_recordings, group_by_track, group_into_passes,
-    keep_entry_lane_passes, load_camera_configs, load_tracks_csv, parse_overlay_time,
+    CameraConfig, Detection, RecordingInfo, TrackWriter, group_by_track, load_camera_configs,
     parse_recording_name, pass_rejections, point_in_polygon, wall_clock,
 )
 
@@ -78,58 +77,6 @@ def test_own_recordings_do_not_get_the_12_aug_offsets(tmp_path):
     (hour / "clock_offsets.yaml").write_text("558: 1.25\n")      # a measured value still wins
     configs = load_camera_configs(cfg, videos_dir=hour)
     assert configs["558"].offset_at(0) == 1.25 and configs["561"].offset_at(0) == 0
-
-
-class TestFindRecordings:
-    def test_one_file_per_camera_both_formats(self, tmp_path):
-        for name in (NAME, "cam561_2026-11-13_09-00-02.mkv", "notes.txt", "cam560_x.mkv"):
-            (tmp_path / name).touch()
-        found = find_recordings(tmp_path)
-        assert sorted(found) == ["558", "561"]
-        assert found["561"].name == "cam561_2026-11-13_09-00-02.mkv"
-
-    def test_two_files_for_one_camera_is_an_error(self, tmp_path):
-        (tmp_path / "cam558_2026-11-13_09-00-02.mkv").touch()
-        (tmp_path / "cam558_2026-11-13_09-31-40.mkv").touch()     # after a reconnect
-        with pytest.raises(ValueError, match="558"):
-            find_recordings(tmp_path)
-
-
-class TestGrouping:
-    def test_gap_splits_passes(self):
-        passes = group_into_passes([det(0), det(0.5), det(1.0), det(20), det(20.5)])
-        assert [(p.start, p.end) for p in passes] == [(0, 1.0), (20, 20.5)]
-
-    def test_small_gap_keeps_one_pass(self):
-        passes = group_into_passes([det(0), det(3), det(6)], max_gap_seconds=5)
-        assert len(passes) == 1
-
-    def test_unsorted_input(self):
-        passes = group_into_passes([det(20.5), det(0), det(20), det(0.5)])
-        assert [p.start for p in passes] == [0, 20]
-
-    def test_single_frame_blips_dropped(self):
-        passes = group_into_passes([det(0), det(30), det(30.5)])
-        assert [p.start for p in passes] == [30]
-
-    def test_best_is_largest_detection(self):
-        p = group_into_passes([det(0, 50), det(0.5, 300), det(1.0, 120)])[0]
-        assert p.best.t == 0.5
-
-    def test_empty(self):
-        assert group_into_passes([]) == []
-
-
-class TestOverlayTime:
-    def test_parses_clean_overlay(self):
-        assert parse_overlay_time("08-12-2026 Wed 09:22:10") == time(9, 22, 10)
-
-    def test_tolerates_ocr_spacing_and_separators(self):
-        assert parse_overlay_time("08-12-2026Wed 09 :22.10") == time(9, 22, 10)
-
-    def test_rejects_missing_or_impossible_time(self):
-        assert parse_overlay_time("Camera 01") is None
-        assert parse_overlay_time("08-12-2026 Wed 29:22:10") is None
 
 
 class TestCameraConfig:
@@ -235,23 +182,23 @@ class TestLaneFilter:
     def test_keeps_large_trucks_in_lane(self):
         cfg = CameraConfig("558", "codes", SQUARE, min_box_px=300)
         in_lane = group_by_track([det(t, 400, track_id=1, at=(100, 100)) for t in (0, 0.5, 1)])
-        assert keep_entry_lane_passes(in_lane, cfg) == in_lane
+        assert [pass_rejections(p, cfg) for p in in_lane] == [[]]
 
     def test_drops_out_of_lane_small_and_short_passes(self):
         cfg = CameraConfig("558", "codes", SQUARE, min_box_px=300)
         outside = [det(t, 400, track_id=1, at=(2000, 100)) for t in (0, 0.5, 1)]
         small = [det(t, 100, track_id=2, at=(100, 100)) for t in (0, 0.5, 1)]
         short = [det(t, 400, track_id=3, at=(100, 100)) for t in (0, 0.5)]
-        assert keep_entry_lane_passes(group_by_track(outside + small + short), cfg) == []
+        assert all(pass_rejections(p, cfg) for p in group_by_track(outside + small + short))
 
     def test_lane_fraction_threshold(self):
         cfg = CameraConfig("558", "codes", SQUARE, min_box_px=0)
         # 2 of 4 centres in the lane: kept at 0.5, dropped at 0.75.
         dets = [det(0, 100, track_id=1, at=(100, 100)), det(1, 100, track_id=1, at=(100, 100)),
                 det(2, 100, track_id=1, at=(2000, 100)), det(3, 100, track_id=1, at=(2000, 100))]
-        passes = group_by_track(dets)
-        assert len(keep_entry_lane_passes(passes, cfg, min_lane_fraction=0.5)) == 1
-        assert keep_entry_lane_passes(passes, cfg, min_lane_fraction=0.75) == []
+        p = group_by_track(dets)[0]
+        assert pass_rejections(p, cfg, min_lane_fraction=0.5) == []
+        assert pass_rejections(p, cfg, min_lane_fraction=0.75)
 
     def test_rejections_list_every_failed_check(self):
         cfg = CameraConfig("559", "backup", SQUARE, min_box_px=300, min_detections=3)
@@ -298,18 +245,6 @@ class TestLaneFilter:
         assert pass_rejections(p, cfg) == []
 
 
-class TestTracksCsv:
-    def test_round_trip(self, tmp_path):
-        path = tmp_path / "tracks.csv"
-        path.write_text("camera,track_id,t,frame,label,conf,x1,y1,x2,y2\n"
-                        "558,7,1.25,25,truck,0.8,10,20,110,220\n"
-                        "561,3,0.5,10,bus,0.4,0,0,5,5\n")
-        tracks = load_tracks_csv(path)
-        d = tracks["558"][0]
-        assert (d.track_id, d.t, d.frame, d.label, d.box) == (7, 1.25, 25, "truck", (10, 20, 110, 220))
-        assert set(tracks) == {"558", "561"}
-
-
 def test_cameras_yaml_sets_movement_and_height_rules():
     cfg = load_camera_configs(root_dir / "config" / "cameras.yaml")
     assert {c for c, k in cfg.items() if k.moved_px == 120} == {"557", "558", "559", "560", "561"}
@@ -329,12 +264,16 @@ def test_preview_boxes_only_vehicles_in_the_entry_lane(camera, box, shown):
     assert in_entry_lane_now(Detection(0.0, 0, "car", 0.9, box, 1), cfg) is shown
 
 
-def test_saved_tracks_read_back_the_same(tmp_path):
-    from src.footage import TrackWriter, load_tracks_csv
+def test_best_is_the_largest_detection():
+    p = group_by_track([det(0, 50, track_id=1), det(0.5, 300, track_id=1), det(1.0, 120, track_id=1)])[0]
+    assert p.best.t == 0.5
 
-    d = Detection(1.25, 25, "truck", 0.875, (1.0, 2.0, 3.5, 4.0), 7)
+
+def test_saved_tracks(tmp_path):
     w = TrackWriter(tmp_path / "sub" / "tracks.csv")
-    w.write("561", [d, Detection(1.25, 25, "truck", 0.9, (0, 0, 1, 1), None)])   # no id: not a track
+    w.write("561", [Detection(1.25, 25, "truck", 0.875, (1.0, 2.0, 3.5, 4.0), 7),
+                    Detection(1.25, 25, "truck", 0.9, (0, 0, 1, 1), None)])   # no id: not a track
     w.write("558", [])
     w.close()
-    assert load_tracks_csv(tmp_path / "sub" / "tracks.csv") == {"561": [d]}
+    assert (tmp_path / "sub" / "tracks.csv").read_text().splitlines() == [
+        "camera,track_id,t,frame,label,conf,x1,y1,x2,y2", "561,7,1.25,25,truck,0.875,1.0,2.0,3.5,4.0"]

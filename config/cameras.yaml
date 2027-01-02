@@ -1,5 +1,4 @@
-# Camera setup for the event extractor (scripts/track_trucks.py,
-# scripts/extract_events.py). Loaded by src.footage.load_camera_configs.
+# Camera setup for the event extractor (src/events.py). Loaded by src.footage.load_camera_configs.
 #
 # Camera ids are the RTSP ports in the VLC recording filenames. Frames are
 # 5120x1440; all coordinates are full-frame pixels (thumbnails saved by the
@@ -21,7 +20,7 @@
 # clock_offset_s:  added to the filename start time to match the burned-in
 #                  clock: a number, or [[from video second, offset], ...]
 #
-# Clock offsets, measured by scripts/measure_clock_offsets.py (2026-10-30):
+# Clock offsets, measured from the clock in the picture (2026-10-30):
 # flat to within ~0.05 s on every camera except one jump at ~2090 s of
 # video (~09:50:40 wall clock), when all three streams lost 1.2-1.8 s of
 # frames together. No truck passes within a minute of the jump.

@@ -1,30 +1,33 @@
 """Discrete-event simulation harness for the depot traffic management system.
 
-Drives arrivals, dispatching, gate service, OCR, and database writes as a
+Drives arrivals, dispatching, gate service and database writes as a
 coherent system using SimPy. Two execution modes share one core:
 
     fast_mode=True    Uses simpy.Environment (no real-time delay). For
                       multi-seed evaluation runs (~30 seeds in seconds).
     fast_mode=False   Uses simpy.RealtimeEnvironment (wall-clock paced).
-                      For the dashboard demo, where you want to see trucks
+                      For the Gates page, where you want to see trucks
                       move through the system over real time.
 
-Both modes use the same Router, OCR adapter, and database — only the
-SimPy environment differs. This satisfies your NFR for reproducibility
-(fixed seed -> identical fast-mode results) and serves the dashboard.
+Both modes use the same Router and database — only the SimPy environment
+differs, so a fixed seed gives identical fast-mode results.
+
+Nothing is recognised here. A recorded truck brings along what the live
+system read of it (src.arrival_source.TruckReading), which is stored and
+shown when it reaches a gate; made-up trucks have no reading.
 """
 
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
-import numpy as np
 import simpy
 
-from .arrival_source import ArrivalSource, PoissonArrivals
-from .image_source import ImageSource
+from .arrival_source import ArrivalSource, PoissonArrivals, TruckReading
+from .dashboard_io import write_gate_frame
 
 from .db import (
     BYPASS_GATE,
@@ -38,14 +41,12 @@ from .db import (
     set_waiting_note,
     update_event_assignment,
 )
-from .ocr import OCRAdapter, OCRResult
 from .router import (
     Decision,
     GateState,
     Router,
     RouterState,
 )
-from .synthetic_images import ContainerImageGenerator, GenerationConfig
 
 
 # --- Configuration ---
@@ -73,19 +74,9 @@ class SimulationConfig:
         GateConfig("B", mean_service_seconds=60.0, std_service_seconds=10.0),
         GateConfig("C", mean_service_seconds=45.0, std_service_seconds=8.0),
     )
-    image_config: GenerationConfig = field(default_factory=GenerationConfig)
     throughput_window_seconds: int = 600        # rolling window for router
     warmup_seconds: float = 0.0                 # trucks arriving earlier are excluded from stats
     seed: int = 0                                # for reproducibility
-    # Capacity-class mix of arriving trucks, {class: share}, e.g. measured
-    # from the depot recordings (scripts/measure_arrivals.py). None = no
-    # classes (every truck "unknown", factor 1) — the FYP1 behaviour.
-    class_mix: Optional[tuple[tuple[str, float], ...]] = None
-    # Multiplier on the gate's service-time draw per class, {class: factor};
-    # classes not listed get 1. The recordings show no gate stop to time
-    # (trucks drive through the camera checkpoint in ~20 s), so these are
-    # assumptions, reported as such.
-    class_service_factor: Optional[tuple[tuple[str, float], ...]] = None
 
 
 # --- Per-truck record (in-memory) ---
@@ -96,7 +87,7 @@ class Truck:
     truck_id: int
     arrived_at: float
     plate: str
-    capacity_class: str = "unknown"             # drawn from SimulationConfig.class_mix
+    reading: Optional[TruckReading] = None      # recorded trucks only
     event_id: Optional[int] = None              # set after DB insert
     assigned_gate: Optional[str] = None
     assigned_at: Optional[float] = None
@@ -122,8 +113,6 @@ class SimulationResult:
     n_completed: int
     n_unfinished: int            # arrived but still queued or in service at the end
     n_held: int                  # trucks the router deliberately held while a gate was free
-    n_recoveries: int            # trucks whose OCR was recovered (raw != recovered)
-    n_ocr_valid: int             # trucks whose container code came out valid
     wait_times: list[float]      # per-truck queue wait (assigned_at - arrived_at), trucks that reached a gate
     service_times: list[float]   # per-truck service time (departed_at - assigned_at), completed trucks
     sojourn_times: list[float]   # per-truck time in system (departed_at - arrived_at), completed trucks
@@ -142,13 +131,10 @@ class DepotSimulation:
         *,
         config: SimulationConfig,
         router: Router,
-        ocr: OCRAdapter,
         engine,                          # SQLAlchemy engine from db.make_engine()
-        image_source: "ImageSource",      # CHANGED
         fast_mode: bool = True,
         realtime_factor: float = 1.0,  # only used in real-time mode
-        share_frames: bool = False,
-        frame_dir: str = "frames",
+        frame_dir: Optional[Path | str] = None,     # save recorded trucks' pictures here
         arrivals: Optional[ArrivalSource] = None,   # None = Poisson at config's rate
         write_clock: bool = True,        # off for evaluations nobody watches (one write per second)
     ):
@@ -159,11 +145,8 @@ class DepotSimulation:
             )
         self.config = config
         self.router = router
-        self.ocr = ocr
         self.engine = engine
-        self.image_source = image_source
         self.fast_mode = fast_mode
-        self.share_frames = share_frames
         self.frame_dir = frame_dir
         self.write_clock = write_clock
 
@@ -178,14 +161,8 @@ class DepotSimulation:
         self._rng_arrivals = random.Random(config.seed)
         self._rng_service = random.Random(config.seed + 1)
         self._rng_plates = random.Random(config.seed + 2)
-        self._np_rng = np.random.default_rng(config.seed + 3)
-        # Own stream, so turning the class mix on leaves arrival times and
-        # service draws of the same seed unchanged.
-        self._rng_class = random.Random(config.seed + 4)
-        self._class_factor = dict(config.class_service_factor or ())
         self.arrivals = arrivals or PoissonArrivals(
-            config.arrival_rate_per_minute, rng_gaps=self._rng_arrivals, rng_plates=self._rng_plates,
-            rng_class=self._rng_class, class_mix=config.class_mix)
+            config.arrival_rate_per_minute, rng_gaps=self._rng_arrivals, rng_plates=self._rng_plates)
 
         # Per-gate state. Each gate is a SimPy Resource with capacity=1.
         self.gates: dict[str, simpy.Resource] = {
@@ -219,8 +196,6 @@ class DepotSimulation:
         self._n_bypassed = 0
         self._n_completed = 0
         self._n_held = 0
-        self._n_recoveries = 0
-        self._n_ocr_valid = 0
 
     # --- Public API ---
 
@@ -245,7 +220,7 @@ class DepotSimulation:
                 truck_id=self._truck_id_counter,
                 arrived_at=self.env.now,
                 plate=arrival.label,
-                capacity_class=arrival.capacity_class,
+                reading=arrival.reading,
             )
             if not arrival.has_container:
                 self._let_through(truck)
@@ -300,7 +275,7 @@ class DepotSimulation:
                 self.env.process(self._gate_service_process(truck, decision))
 
     def _gate_service_process(self, truck: Truck, decision: Decision):
-        """One truck's lifecycle at a gate: assignment, OCR, service, departure."""
+        """One truck's lifecycle at a gate: assignment, service, departure."""
         gate_id = decision.gate_id
         gate = self.gates[gate_id]
 
@@ -323,52 +298,11 @@ class DepotSimulation:
                 routing_reason=decision.reason,
             )
 
-            sourced = self.image_source.next_image()
-            ocr_result: OCRResult = self.ocr.predict(sourced.image)
-
-            if self.share_frames:
-                from .dashboard_io import write_gate_frame
-                annotation = (
-                    f"Gate {gate_id} | {ocr_result.recovered_code or '???'}"
-                    f" | {ocr_result.validation_status or ('valid' if ocr_result.is_valid else 'invalid')}"
-                )
-                # Pass CCLN's bbox through to the dashboard for visualization.
-                # MockOCRAdapter returns a fake bbox at (10, 10, 200, 40), which
-                # would look wrong on real images — guard with the adapter name.
-                bbox_tuple = None
-                if (
-                    ocr_result.bounding_box is not None
-                    and "Real" in self.ocr.name
-                ):
-                    bb = ocr_result.bounding_box
-                    bbox_tuple = (bb.x, bb.y, bb.width, bb.height)
-                write_gate_frame(
-                    gate_id,
-                    np.array(sourced.image),
-                    frame_dir=self.frame_dir,
-                    annotation=annotation,
-                    bounding_box=bbox_tuple,
-                )
-
-            insert_container_reading(
-                self.engine,
-                event_id=truck.event_id,
-                raw_code=ocr_result.raw_string,
-                recovered_code=ocr_result.recovered_code,
-                is_valid=ocr_result.is_valid,
-                recovery_edits=ocr_result.recovery_edits,
-                log_probability=ocr_result.log_probability,
-                recorded_at=self.env.now,
-                validation_status=ocr_result.validation_status,
-                size_type=ocr_result.size_type,
-            )
-            if ocr_result.is_valid:
-                self._n_ocr_valid += 1
-            if ocr_result.recovery_edits and ocr_result.recovery_edits > 0:
-                self._n_recoveries += 1
+            if truck.reading is not None:
+                self._show_reading(truck)
 
             # Service time (this is what makes gates heterogeneous).
-            service_time = self._sample_service_time(gate_id, truck.capacity_class)
+            service_time = self._sample_service_time(gate_id)
             yield self.env.timeout(service_time)
 
             # Departure.
@@ -455,11 +389,29 @@ class DepotSimulation:
             ),
         )
 
-    def _sample_service_time(self, gate_id: str, capacity_class: str = "unknown") -> float:
-        """Gate draw times the class factor (1 without classes)."""
+    def _show_reading(self, truck: Truck) -> None:
+        """Store what the system read of a recorded truck, and its picture for the Gates page."""
+        r = truck.reading
+        # The raw OCR text is not kept with a recorded truck, so it is left empty
+        # rather than repeating the final code as if it had been read cleanly.
+        insert_container_reading(
+            self.engine,
+            event_id=truck.event_id,
+            raw_code="",
+            recovered_code=r.code,
+            is_valid=r.is_confirmed,
+            recorded_at=self.env.now,
+            validation_status=r.status,
+            size_type=r.size_type,
+        )
+        if self.frame_dir is not None:
+            write_gate_frame(truck.assigned_gate, r.picture, frame_dir=self.frame_dir,
+                             annotation=f"Gate {truck.assigned_gate} | {r.code or '???'} | {r.status}")
+
+    def _sample_service_time(self, gate_id: str) -> float:
         gc = self.gate_configs[gate_id]
         sample = self._rng_service.gauss(gc.mean_service_seconds, gc.std_service_seconds)
-        return max(0.1, sample * self._class_factor.get(capacity_class, 1.0))
+        return max(0.1, sample)
 
     def _log_hold(self, truck: Truck, reason: Optional[str]) -> None:
         """Persist why the head truck is being held, if the router held it.
@@ -501,8 +453,6 @@ class DepotSimulation:
             n_completed=self._n_completed,
             n_unfinished=self._n_arrivals - self._n_completed,
             n_held=self._n_held,
-            n_recoveries=self._n_recoveries,
-            n_ocr_valid=self._n_ocr_valid,
             wait_times=list(self._wait_times),
             service_times=list(self._service_times),
             sojourn_times=list(self._sojourn_times),
@@ -512,7 +462,7 @@ class DepotSimulation:
         )
     
     def _clock_writer_process(self):
-        """Periodically write env.now to the database so the dashboard can
+        """Periodically write env.now to the database so the Gates page can
         compute correct wait times against simulated time, not wall-clock time."""
         from .db import update_sim_clock
         while True:

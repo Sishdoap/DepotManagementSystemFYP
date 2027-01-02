@@ -13,8 +13,7 @@ from run_gate_replay import add_pictures
 from src import ui_data
 from src.arrival_source import Arrival, PoissonArrivals, RecordedArrivals
 from src.db import init_schema, make_engine, recent_arrival_rate, set_replay_start
-from src.gate_replay import (RecordedImageSource, RecordedOCRAdapter, Visit, add_readings, code_rule_errors,
-                             join_days, timed_arrivals, visit_from_label)
+from src.gate_replay import Visit, add_readings, code_rule_errors, join_days, timed_arrivals, visit_from_label
 from src.router import StrictFIFORouter, UnstrictFIFOv2Router
 from src.simulation import DepotSimulation, GateConfig, SimulationConfig
 
@@ -25,13 +24,11 @@ def visit(row="r1", at="2026-12-25 10:00:00", box=True, **kw):
     return Visit(row=row, entry=datetime.fromisoformat(at), has_container=box, needs_inspection=box, label=row, **kw)
 
 
-def simulate(visits, *, router=None, duration=7200.0, engine=None):
+def simulate(visits, *, router=None, duration=7200.0, engine=None, frame_dir=None):
     engine = engine or make_engine("sqlite:///:memory:")
     init_schema(engine)
-    images = RecordedImageSource(visits)
     sim = DepotSimulation(config=SimulationConfig(duration_seconds=duration, gates=GATES),
-                          router=router or StrictFIFORouter(), ocr=RecordedOCRAdapter(images), engine=engine,
-                          image_source=images,
+                          router=router or StrictFIFORouter(), engine=engine, frame_dir=frame_dir,
                           arrivals=RecordedArrivals(timed_arrivals(visits, datetime(2026, 12, 25, 10))))
     return sim.run(), engine
 
@@ -47,7 +44,7 @@ class TestArrivalSources:
             RecordedArrivals([(t, Arrival("x")) for t in times])
 
     def test_poisson_rate_and_everyone_inspected(self):
-        rngs = dict(rng_gaps=random.Random(0), rng_plates=random.Random(1), rng_class=random.Random(2))
+        rngs = dict(rng_gaps=random.Random(0), rng_plates=random.Random(1))
         it = PoissonArrivals(2.0, **rngs).arrivals()
         got = [next(it) for _ in range(4000)]
         assert sum(g for g, _ in got) / len(got) == pytest.approx(30.0, rel=0.05)
@@ -94,9 +91,9 @@ class TestVisits:
 
     def test_readings_matched_on_time(self):
         p = {"entry_time": datetime(2026, 12, 25, 10, 0, 0, 700000).timestamp(), "plate": "BQB1", "size_type": "45G1",
-             "container_codes": "TGCU5320032", "code_status": "verified", "capacity_class": "heavy"}
+             "container_codes": "TGCU5320032", "code_status": "verified"}
         a, b = add_readings([visit("r1"), visit("r2", "2026-12-25 10:00:09")], [p])
-        assert (a.label, a.codes, a.code_status, a.capacity_class) == ("BQB1", "TGCU5320032", "verified", "heavy")
+        assert (a.label, a.codes, a.code_status) == ("BQB1", "TGCU5320032", "verified")
         assert (b.label, b.codes) == ("r2", None)
 
     def test_join_days(self):
@@ -141,3 +138,9 @@ class TestGatesPage:
     def test_made_up_trucks_have_no_depot_time(self):
         _, eng = simulate([visit("a")], duration=60.0)
         assert ui_data.gate_view(eng)["replay_time"] is None
+
+    def test_picture_shown_at_the_gate(self, tmp_path):
+        _, eng = simulate([visit("a")], frame_dir=tmp_path)
+        assert [p.name for p in tmp_path.iterdir()] == ["gate_A.png"]
+        r = ui_data.gate_view(eng, gate_frame_dir=tmp_path)["reads"][0]
+        assert (r["final"], r["valid"], r["status"]) == (None, False, "failed")

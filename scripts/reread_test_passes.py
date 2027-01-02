@@ -13,7 +13,7 @@ pass's crops, and this script reads them:
   pipeline's result, which `score_test_rereads.py` checks against the
   original replay;
 - plus each camera's largest-box crop if the budget skipped it (the
-  "one frame per truck" baseline of scripts/score_fr1.py), flagged
+  "one frame per truck" baseline), flagged
   `planned = 0` so it never enters a fused result;
 - each crop once through `read_crop_all_modes`: four rotations for codes,
   the OCR-mode plate candidates and the detector-mode ones (the plate

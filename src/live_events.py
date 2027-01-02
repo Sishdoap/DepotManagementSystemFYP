@@ -1,12 +1,12 @@
 """Assemble checkpoint events while the cameras are still streaming (live mode).
 
-The batch pipeline (src/events.py) sees a whole recording: every track is
+`extract_events` (src/events.py) works on a whole recording: every track is
 complete before passes are filtered and assembled. Live, a truck is still
 in view while its first cameras are done with it, so this module re-runs
 the *same* `extract_events` on the tracks that have ended so far, every
 time it is asked (`update`). There is deliberately no second assembly
-algorithm: replaying a recording through it gives exactly the batch events
-(tests/test_live_events.py replays the 12 Aug tracks to check that).
+algorithm: replaying a recording through it gives exactly the events of
+the whole recording (tests/test_live_events.py replays the 12 Aug tracks to check that).
 
 - A **track has ended** when its camera has not seen it for
   `track_timeout_s` (ByteTrack keeps a lost track for a few seconds; the
@@ -23,7 +23,7 @@ algorithm: replaying a recording through it gives exactly the batch events
   truck was in view, has been in its camera's entry lane and is big and
   near enough to pass — a parked car re-tracked as the truck hides it is
   not); otherwise the truck has left
-  every camera and the event only waits out the rule above (the dashboard
+  every camera and the event only waits out the rule above (the web page
   shows it as a truck that has left, not one in view).
 - "Now" is the *slowest* camera's wall-clock time, so a camera that lags
   (network) cannot have its passes cut off. A camera whose stream has
@@ -221,7 +221,7 @@ class LiveEventAssembler:
         """Feed recorded tracks frame by frame in wall-clock order, as a live
         stream would deliver them; returns (time finalised, event) pairs, with
         everything left finalised at the end. Used to test live mode against
-        the batch pipeline on the same tracks."""
+        `extract_events` on the whole recording."""
         import heapq
 
         by_frame = {cam: defaultdict(list) for cam in tracks}

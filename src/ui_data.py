@@ -1,14 +1,12 @@
 """Read-only data for the HTML/CSS web UI (FR8; src/ui_server.py serves it as JSON).
 
-The web UI (web/*.html, served by scripts/serve_ui.py) shows the same two
-things as the two Streamlit dashboards, in one place:
+The web UI (web/*.html, served by scripts/serve_ui.py) shows two things:
 
   * truck passes from the depot cameras — what scripts/run_live.py writes to
     the passes database and to frames/live (status.json, camera previews,
-    per-pass thumbnails); see scripts/depot_dashboard.py.
-  * the simulated gates A/B/C — what scripts/run_realtime_sim.py writes to
-    the simulator database (events, containers, gate_throughput, sim clock);
-    see scripts/dashboard.py.
+    per-pass thumbnails).
+  * the simulated gates A/B/C — what scripts/run_gate_replay.py writes to
+    the simulator database (events, containers, gate_throughput, sim clock).
 
 Design decisions:
 
@@ -25,8 +23,7 @@ Design decisions:
     inferred / failed) together with the frame support, and the simulator's
     raw OCR text next to its final code, so the UI never presents a
     recovered or inferred code as if it had been read cleanly.
-  * Queries use SQLAlchemy Core with bound parameters (CLAUDE.md; the old
-    Streamlit gate dashboard built its time filters with f-strings).
+  * Queries use SQLAlchemy Core with bound parameters.
   * Nothing here writes. The server opens both databases with
     src.db.make_readonly_engine.
 """
@@ -47,7 +44,7 @@ from src.db import (BYPASS_GATE, containers, events, gate_throughput, get_replay
                     list_passes)
 from src.visit_lookup import ExactMatcher, LookupQuery, NearMatcher, query_warnings, rank_visits
 
-# Camera order and role, as on the Streamlit depot dashboard (556 = roof, not used).
+# Camera order and role, along the lane (556 = roof, not used).
 CAMERAS: tuple[tuple[str, str], ...] = (
     ("561", "cab, barrier"), ("557", "side, entering"), ("560", "side, leaving"),
     ("558", "rear, top"), ("559", "rear, backup"),
@@ -55,7 +52,7 @@ CAMERAS: tuple[tuple[str, str], ...] = (
 CAMERA_IDS = tuple(c for c, _ in CAMERAS)
 GATE_IDS = ("A", "B", "C")
 PLATE_SLOTS = ("plate", "trailer")
-EVIDENCE_SLOTS = ("code1", "code2") + PLATE_SLOTS   # as src.read_evidence.SLOTS
+EVIDENCE_SLOTS = ("code1", "code2") + PLATE_SLOTS   # as src.read_evidence
 
 STALE_STATUS_S = 15.0   # pipeline heartbeat older than this: "not reporting"
 STALE_FRAME_S = 10.0    # camera preview older than this: "no new frame"
@@ -110,7 +107,7 @@ def reference_time(status: dict, passes: list[dict]) -> float:
 
 
 def pass_summary(passes: list[dict], ref: float) -> dict:
-    """Headline numbers (same definitions as scripts/depot_dashboard.py)."""
+    """Headline numbers."""
     hour = [p for p in passes if p["status"] == "final" and p["entry_time"] >= ref - 3600]
     carriers = [p for p in hour if p["vehicle_type"] in ("truck", "container_carrier") or p["codes"]]
     return {
@@ -306,7 +303,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
         reads = conn.execute(
             select(containers.c.recorded_at, containers.c.raw_code, containers.c.recovered_code,
                    containers.c.is_valid, containers.c.validation_status,
-                   containers.c.recovery_edits, containers.c.size_type,
+                   containers.c.size_type,
                    events.c.plate, events.c.assigned_gate)
             .select_from(containers.join(events, containers.c.event_id == events.c.id))
             .order_by(containers.c.recorded_at.desc()).limit(n_reads)
@@ -359,7 +356,7 @@ def gate_view(engine: Engine, *, show_plates: bool = False, gate_frame_dir: Path
             "recorded_at": r.recorded_at, "gate": r.assigned_gate,
             "plate": _plate(r.plate, show_plates), "raw": r.raw_code, "final": r.recovered_code,
             "valid": bool(r.is_valid), "status": r.validation_status,   # None: adapter didn't say
-            "edits": int(r.recovery_edits or 0), "size_type": r.size_type,
+            "size_type": r.size_type,
         } for r in reads],
         "show_plates": show_plates,
     }

@@ -61,8 +61,7 @@ empty chassis was tracked); src.profiles puts such a truck right when a
 trailer plate or a checked container code was read. Without a side view the
 model's answer stands.
 
-The label sheet (scripts/make_label_sheet.py) uses its own words for the
-types; LABEL_TO_CLASS maps them.
+The labels files use their own words for the types; LABEL_TO_CLASS maps them.
 """
 
 from __future__ import annotations
@@ -91,11 +90,6 @@ LABEL_TO_CLASS = {
     "light_vehicle": "light_vehicle",
     "other": "other",
 }
-
-
-def label_to_class(label: str) -> Optional[str]:
-    """Label sheet vehicle_type -> classifier class, None if blank/unknown."""
-    return LABEL_TO_CLASS.get((label or "").strip().lower())
 
 
 def reported_class(name: str) -> str:
@@ -206,8 +200,7 @@ def fuse_vehicle_type(frames: Iterable[FrameType], *, min_conf: float = 0.6,
     the truck stood in its view, not how informative the view is. On the
     footage, a truck waiting under side camera 560 gave ~400 frames of the
     out-of-focus top of its cab, which outvoted every other camera. (That
-    variant was chosen after seeing the footage results; see
-    scripts/fuse_vehicle_types.py.)
+    variant was chosen after seeing the 12 Aug results.)
     """
     keep = set(cameras) if cameras is not None else None
     frames = [f for f in frames if keep is None or f.camera in keep]
@@ -259,28 +252,3 @@ def apply_height(fused: FusedType, height: Optional[float], light_max_height: fl
     kind = LIGHT_VEHICLE if height < light_max_height else TRUCK
     conf = 0.0 if not fused.mean else light if kind == LIGHT_VEHICLE else 1.0 - light
     return FusedType(kind, conf, kind, fused.frames, fused.cameras, fused.mean)
-
-
-def single_frame_type(frames: Iterable[FrameType], camera: Optional[str] = None,
-                      *, min_conf: float = 0.6) -> FusedType:
-    """Baseline: the class of the one frame with the largest box (optionally on one camera)."""
-    frames = [f for f in frames if camera is None or f.camera == camera]
-    if not frames:
-        return FusedType(UNKNOWN)
-    best = max(frames, key=lambda f: f.box_px)
-    p = best.probs.get(best.top, 0.0)
-    return FusedType(best.top if p >= min_conf else UNKNOWN, p, best.top, 1, (best.camera,),
-                     dict(best.probs))
-
-
-def load_frame_types(path) -> dict[int, list[FrameType]]:
-    """Read scripts/classify_events.py output: {event: [FrameType, ...]}."""
-    import csv
-
-    out: dict[int, list[FrameType]] = defaultdict(list)
-    with open(path) as f:
-        for r in csv.DictReader(f):
-            out[int(r["event"])].append(FrameType(
-                r["camera"], int(r["frame"]), {c: float(r[c]) for c in CLASSES},
-                float(r.get("box_px") or 0)))
-    return dict(out)

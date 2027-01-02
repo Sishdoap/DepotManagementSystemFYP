@@ -36,9 +36,9 @@ for p in (root_dir, current_dir):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import make_test_label_sheet as base
 from score_final_test import mcnemar, share
 from src.fusion import CODE_FUSERS, resolve_shared_codes
+from src.label_rows import load_passes, read_csv
 from src.label_scoring import CODE_LEVELS, REAL, SCORED, code_outcome, is_yes, pass_category
 from src.live_ocr import fuse_event, load_code_reads
 
@@ -60,7 +60,7 @@ def fuse_passes(reads: dict, times: dict, rule: str) -> dict:
 
 def hour_predictions(test: Path, hour: str) -> tuple[dict, list[str]]:
     """({rule: {pass: FusedRead}}, passes where the present rule differs from the replay's own codes)."""
-    passes = base.load_passes(test / "replay" / hour / "check.db")
+    passes = load_passes(test / "replay" / hour / "check.db")
     reads = {p["pass_uid"]: load_code_reads(test / "reads" / hour / f"{p['pass_uid']}.json") for p in passes}
     times = {p["pass_uid"]: datetime.fromtimestamp(p["entry_time"]) for p in passes}
     out = {rule: fuse_passes(reads, times, rule) for rule in (PRESENT, SPLIT)}
@@ -155,8 +155,8 @@ def main():
     if args.check or not args.labels:
         return
 
-    rows = base.read_csv(Path(args.labels))
-    key = {k["row"]: k for k in base.read_csv(test / "labels" / "key.csv")}
+    rows = read_csv(Path(args.labels))
+    key = {k["row"]: k for k in read_csv(test / "labels" / "key.csv")}
     if {r["row"] for r in rows} != set(key):
         sys.exit("labels and key.csv do not list the same rows")
     if any(not is_yes(r["checked"]) or pass_category(r) == "unlabelled" for r in rows):

@@ -470,7 +470,7 @@ async function gates() {
   renderStatus(cams.status);
   fill("gatemetrics", gateMetrics(g));
   if (!g.available || !g.running) {
-    notice(!g.available ? `${g.reason}. Start it: python scripts/run_realtime_sim.py.` : "The simulator has not started yet.");
+    notice(!g.available ? `${g.reason}. Start it: python scripts/run_gate_replay.py.` : "The simulator has not started yet.");
     for (const id of ["gates", "queue", "hold", "chart", "reads"]) fillIfChanged(id, null, () => []);
     return;
   }
@@ -493,7 +493,7 @@ async function gates() {
     el("td", { text: r.gate || "—" }), el("td", { class: "mono", text: r.plate }),
     el("td", { class: "mono", text: r.raw || "—" }),
     el("td", { class: "mono", text: r.final || "unrecoverable" }),
-    el("td", {}, statusPill(r.final ? r.status : "failed"), r.edits ? ` ${r.edits} edit${r.edits === 1 ? "" : "s"}` : ""),
+    el("td", {}, statusPill(r.final ? r.status : "failed")),
     el("td", { class: "mono", text: r.size_type || "" }))) :
     el("tr", {}, el("td", { colspan: "6", class: "empty", text: "No reads yet." })));
 }

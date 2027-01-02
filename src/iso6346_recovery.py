@@ -385,16 +385,6 @@ def candidate_strings(
     return [c for c in out if not (c[0] in seen or seen.add(c[0]))]
 
 
-def reading_key(reading: CodeReading, fragments: Iterable[tuple[str, float]]) -> tuple:
-    """Sort key for choosing between readings (e.g. across rotations).
-
-    Stronger status first, then fewer edits, then higher mean OCR confidence.
-    """
-    confs = [c for _, c in fragments]
-    mean_conf = sum(confs) / len(confs) if confs else 0.0
-    return (STATUS_RANK[reading.status], -reading.edits, mean_conf)
-
-
 def read_container_code(
     fragments: Iterable[tuple[str, float]] | Iterable[str],
     cfg: ReaderConfig = DEFAULT_CONFIG,

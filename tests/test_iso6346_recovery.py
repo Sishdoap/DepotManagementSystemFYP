@@ -28,7 +28,6 @@ from src.iso6346_recovery import (
     is_valid_container_code,
     read_candidate,
     read_container_code,
-    reading_key,
     symmetric_pairs,
 )
 
@@ -229,12 +228,6 @@ class TestHelpers:
         assert is_valid_container_code("TEMU6372145")
         assert not is_valid_container_code("temu6372145")
         assert not is_valid_container_code(" TEMU6372145")
-
-    def test_reading_key_orders_by_status_then_edits_then_confidence(self):
-        verified = read_container_code(["TEMU6372145"])
-        inferred = read_container_code(["MEDU229184"])
-        assert reading_key(verified, [("x", 0.1)]) > reading_key(inferred, [("x", 0.99)])
-        assert reading_key(verified, [("x", 0.9)]) > reading_key(verified, [("x", 0.5)])
 
     def test_inferred_codes_pass_validation(self):
         r = read_container_code(["UESU475882"])

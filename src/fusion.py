@@ -1,7 +1,7 @@
 """Fuse per-frame container-code readings into one code per truck (FR1).
 
 A truck passing camera 558 is read on 5-50 frames, at four rotations each
-(scripts/read_events.py). Single reads are unreliable on footage: a frame
+(src/live_ocr.py). Single reads are unreliable on footage: a frame
 caught mid-glare reads nothing, a wrong rotation turns door-plate text into
 a well-formed but bogus code, and non-container text (fleet numbers,
 plates, "INFINITY" on a cab) sometimes passes as an *inferred* code — the
@@ -10,9 +10,8 @@ for one strong one.
 
 Two steps:
 
-1. `best_reading`: per frame, keep the strongest rotation, ranked like
-   src.iso6346_recovery.reading_key — status, then fewer edits, then
-   OCR confidence.
+1. `best_reading`: per frame, keep the strongest rotation, ranked by
+   status, then fewer edits, then OCR confidence.
 2. A `ReadFuser` combines the frames of one truck (one camera =
    multi-frame; several cameras = cross-camera).
 
@@ -72,22 +71,6 @@ class FrameRead:
     box_px: float = 0.0              # longest side of the truck box (frame size proxy)
     # where the code is, pixels of the turned crop; for the card's picture only (src.read_evidence)
     text_box: Optional[tuple[float, float, float, float]] = None
-
-
-def load_frame_reads(path) -> dict[tuple[int, str, int], list[FrameRead]]:
-    """Read scripts/read_events.py output: {(event, camera, frame): [one FrameRead per rotation]}."""
-    import csv
-
-    by_frame: dict[tuple[int, str, int], list[FrameRead]] = defaultdict(list)
-    with open(path) as f:
-        for r in csv.DictReader(f):
-            by_frame[(int(r["event"]), r["camera"], int(r["frame"]))].append(FrameRead(
-                camera=r["camera"], frame=int(r["frame"]), status=r["status"],
-                code=r["code"] or None, size_type=r["size_type"] or None,
-                edits=int(r["edits"]), conf=float(r["mean_conf"]), rotation=int(r["rotation"]),
-                box_px=float(r["box_px"]),
-            ))
-    return dict(by_frame)
 
 
 def best_reading(reads: Iterable[FrameRead]) -> FrameRead:

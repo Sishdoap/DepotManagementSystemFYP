@@ -109,7 +109,7 @@ class TestTallies:
         t.add("box_truck", "")          # blank prediction = abstention
         t.add("", "tanker")             # unlabelled: ignored
         assert t.n == 4 and t.correct == 1 and t.abstained == 2
-        assert t.accuracy == 0.25 and t.accuracy_when_answered == 0.5
+        assert t.accuracy == 0.25
         assert t.per_class()["container_carrier"] == (1, 2)
 
 

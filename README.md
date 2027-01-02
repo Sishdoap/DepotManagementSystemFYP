@@ -114,19 +114,19 @@ trained models, footage, photographs and camera logins are not in this repositor
 **Identify trucks and open the web interface** (two terminals):
 
 ```bash
-python scripts/run_live.py --replay <recorded hour folder> --speed 1   # or --rtsp for live cameras
-python scripts/serve_ui.py                                             # http://127.0.0.1:8510
+python -m backend.commands.run_live --replay <recorded hour folder> --speed 1   # or --rtsp for live cameras
+python -m backend.commands.serve_ui                                             # http://127.0.0.1:8510
 ```
 
 `--rtsp` reads the camera links from `.env`. Plates are masked unless `serve_ui.py`
 is started with `--show-plates`. For live video on the Cameras page, see
-`scripts/serve_live_video.py`.
+`backend/commands/serve_live_video.py`.
 
 **Evaluate the routing algorithms** (about 4 minutes):
 
 ```bash
-python scripts/run_evaluation.py     # 5 routers, 5 arrival rates, 30 seeds
-python scripts/plot_evaluation.py    # plots and tables in results/plots/
+python -m backend.evaluation.run_evaluation     # 5 routers, 5 arrival rates, 30 seeds
+python -m backend.evaluation.plot_evaluation    # plots and tables in results/plots/
 ```
 
 ## Repository layout
@@ -135,7 +135,7 @@ python scripts/plot_evaluation.py    # plots and tables in results/plots/
 |---|---|
 | `src/` | The system itself: detection, OCR, fusion, routing, simulation, database, web server |
 | `scripts/` | Programs to run: live pipeline, interface, evaluation and scoring |
-| `web/` | Web interface pages |
+| `frontend/` | Web interface pages |
 | `tests/` | Automated tests (626) |
 | `config/` | Camera roles and the frozen test settings |
 | `results/` | Created when the evaluation scripts run; not stored in the repository |

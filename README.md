@@ -141,4 +141,4 @@ python scripts/plot_evaluation.py    # plots and tables in results/plots/
 | `web/` | Web interface pages |
 | `tests/` | Automated tests (739) |
 | `config/` | Camera roles and the frozen test settings |
-| `results/` | Routing and OCR evaluation outputs |
+| `results/` | Created when the evaluation scripts run; not stored in the repository |

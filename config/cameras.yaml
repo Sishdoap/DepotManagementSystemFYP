@@ -1,4 +1,4 @@
-# Camera setup for the event extractor (src/events.py). Loaded by src.footage.load_camera_configs.
+# Camera setup for the event extractor (backend/detection/events.py). Loaded by backend.detection.footage.load_camera_configs.
 #
 # Camera ids are the RTSP ports in the VLC recording filenames. Frames are
 # 5120x1440; all coordinates are full-frame pixels (thumbnails saved by the

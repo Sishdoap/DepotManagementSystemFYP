@@ -235,7 +235,7 @@ class TestUnstrictFIFOv2Behavior:
         monkeypatch.setattr(simulation, "set_waiting_note", recording)
         v2 = self._run(UnstrictFIFOv2Router(lookahead_seconds=0))
         assert v2.n_held > 0
-        assert notes and all(n.startswith("holding for gate") for _, n in notes)
+        assert notes and all(n.startswith("Waiting for gate") for _, n in notes)
         # Each held truck is counted once, however many notes it receives.
         assert v2.n_held <= len({eid for eid, _ in notes})
 

@@ -481,7 +481,7 @@ async function gates() {
     ["Gates A, B and C are ", el("b", { text: "simulated" }), " (Unstrict FIFO router); the trucks here are made up. Times are simulated."]);
   fillIfChanged("gates", g.gates, () => g.gates.map((x) => gateCard(x)));
   const head = g.waiting[0];
-  fillIfChanged("hold", head || null, () => head && head.note ? el("div", { class: "hold" }, el("b", { class: "mono", text: head.plate }), ` held: ${head.note}`) : []);
+  fillIfChanged("hold", head || null, () => head && head.note ? el("div", { class: "hold" }, el("b", { class: "mono", text: head.plate }), `: ${head.note}`) : []);
   fillIfChanged("queue", g.waiting, () => g.waiting.length ? el("div", { class: "tablewrap" }, el("table", {},
     el("thead", {}, el("tr", {}, ["#", "Plate", "Waited", "Note"].map((h) => el("th", { text: h })))),
     el("tbody", {}, g.waiting.map((w, i) => el("tr", {},

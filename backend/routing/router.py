@@ -88,6 +88,13 @@ class Router(ABC):
 
 # --- Helpers ---
 
+def _minutes(seconds: float) -> str:
+    """A duration in words for the reasons gate staff read on the Gates page."""
+    if seconds < 45:
+        return "less than a minute"
+    return f"about {max(1, round(seconds / 60))} min"
+
+
 def _free_gates(state: RouterState) -> list[GateState]:
     return [g for g in state.gates if not g.is_busy]
 
@@ -279,14 +286,15 @@ class UnstrictFIFOv2Router(Router):
             chosen = min(unseen, key=lambda g: g.gate_id)
             return Decision(
                 gate_id=chosen.gate_id,
-                reason="bootstrap: gate has no service-time history",
+                reason="First truck at this gate, so the system can learn how long it takes.",
             )
 
         if state.head_truck_wait_seconds > self._max_wait:
             chosen = min(free, key=lambda g: (g.mean_service_seconds, g.gate_id))
             return Decision(
                 gate_id=chosen.gate_id,
-                reason=f"starvation guard: head truck waited {state.head_truck_wait_seconds:.0f}s",
+                reason=(f"Waited {_minutes(state.head_truck_wait_seconds)}, so it goes to the "
+                        f"fastest free gate without waiting longer."),
             )
 
         # Expected availability of every gate we can plan with.
@@ -324,22 +332,22 @@ class UnstrictFIFOv2Router(Router):
             best_free = min(free_ids, key=lambda k: (service[k], k))
             wait = head_start - state.now
             self.hold_reason = (
-                f"holding for gate {head_gate}: free in ~{wait:.0f}s, done in "
-                f"~{wait + service[head_gate]:.0f}s vs ~{service[best_free]:.0f}s at "
-                f"{best_free}; keeping {','.join(sorted(free_ids))} in reserve"
+                f"Waiting for gate {head_gate}, done there in {_minutes(wait + service[head_gate])}. "
+                f"Gate {best_free} is free now, but would take {_minutes(service[best_free])}."
             )
             return None
 
         chosen_id = min(used_free, key=lambda k: (service[k], k))
         held_back = sorted(free_ids - used_free)
-        reason = (
-            f"unstrict FIFO v2: expected done in {service[chosen_id]:.0f}s at {chosen_id} "
-            f"(plan {n_plan} trucks: {state.global_queue_length} queued + "
-            f"{expected_arrivals:.1f} expected"
-        )
+        # Free gates the plan leaves unused are never faster than the one chosen.
+        takes = _minutes(service[chosen_id])
+        if len(free_ids) == 1:
+            reason = f"It is the only free gate and should take {takes}."
+        else:
+            reason = f"It is the fastest free gate and should take {takes}."
         if held_back:
-            reason += f"; keeping {','.join(held_back)} in reserve"
-        reason += ")"
+            reason += (f" Gate {held_back[0]} is also free, but slower." if len(held_back) == 1
+                       else f" Gates {' and '.join(held_back)} are also free, but slower.")
         return Decision(gate_id=chosen_id, reason=reason)
 
 

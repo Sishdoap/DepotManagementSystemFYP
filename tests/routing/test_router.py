@@ -263,30 +263,36 @@ class TestUnstrictFIFOv2:
         state = v2_state(("A", False, None, 0.0), ("C", False, 30.0, 0.0))
         decision = router.choose(state)
         assert decision.gate_id == "A"
-        assert "bootstrap" in decision.reason.lower()
+        assert "first truck at this gate" in decision.reason.lower()
 
     def test_starvation_guard_overrides_holding(self):
         router = UnstrictFIFOv2Router(lookahead_seconds=0, max_wait_seconds=60)
         state = v2_state(("A", False, 180.0, 0.0), ("C", True, 30.0, 20.0), head_wait=120.0)
         decision = router.choose(state)
         assert decision.gate_id == "A"
-        assert "starvation" in decision.reason.lower()
+        assert decision.reason == ("Waited about 2 min, so it goes to the fastest free gate "
+                                   "without waiting longer.")
 
-    def test_reason_explains_plan_and_reserve(self):
+    def test_reason_in_plain_words(self):
         router = UnstrictFIFOv2Router(lookahead_seconds=0)
         state = v2_state(("A", False, 180.0, 0.0), ("C", False, 30.0, 0.0))
         decision = router.choose(state)
         assert decision.gate_id == "C"
-        assert "plan" in decision.reason
-        assert "reserve" in decision.reason and "A" in decision.reason
+        assert decision.reason == ("It is the fastest free gate and should take less than a minute. "
+                                   "Gate A is also free, but slower.")
+        state = v2_state(("A", False, 180.0, 0.0), ("B", False, 300.0, 0.0), ("C", False, 420.0, 0.0))
+        assert router.choose(state).reason == ("It is the fastest free gate and should take about 3 min. "
+                                               "Gates B and C are also free, but slower.")
+        only = v2_state(("A", True, 180.0, 5.0), ("C", False, 200.0, 0.0))
+        assert router.choose(only).reason == "It is the only free gate and should take about 3 min."
 
     def test_hold_reason_explains_hold(self):
         router = UnstrictFIFOv2Router(lookahead_seconds=0)
         state = v2_state(("A", False, 180.0, 0.0), ("C", True, 30.0, 20.0))
         assert router.choose(state) is None
         assert router.hold_reason is not None
-        assert "holding for gate C" in router.hold_reason
-        assert "A" in router.hold_reason
+        assert router.hold_reason == ("Waiting for gate C, done there in less than a minute. "
+                                      "Gate A is free now, but would take about 3 min.")
 
     def test_hold_reason_cleared_when_dispatching_or_no_gate_free(self):
         router = UnstrictFIFOv2Router(lookahead_seconds=0)
